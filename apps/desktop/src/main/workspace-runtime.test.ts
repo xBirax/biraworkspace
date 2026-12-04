@@ -233,6 +233,8 @@ describe("window orchestration regressions", () => {
     const loadURL = vi.fn(async () => undefined);
     const restore = vi.fn(async () => undefined);
     const globals = {
+      applyBackgroundThrottle: no,
+      awaitingBrowserRestore: new Set(["browser-A"]),
       needsInitialLoad: new Set(["browser-A"]),
       serviceViews: new Map([
         [
@@ -253,6 +255,15 @@ describe("window orchestration regressions", () => {
       setTimeout: no,
     };
     const ensureLoaded = runtimeFunction("ensureServiceLoaded", globals);
+    ensureLoaded("browser-A");
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(globals.needsInitialLoad.has("browser-A")).toBe(true);
+    globals.pendingServiceUrls.set("browser-A", { url: "https://example.org/expired", at: Date.now() - 61_000 });
+    ensureLoaded("browser-A");
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(globals.needsInitialLoad.has("browser-A")).toBe(true);
+    expect(globals.pendingServiceUrls.has("browser-A")).toBe(false);
+    globals.awaitingBrowserRestore.clear();
     ensureLoaded("browser-A");
     expect(loadURL).toHaveBeenCalledWith("https://example.org/current");
     const history = {
@@ -282,6 +293,27 @@ describe("window orchestration regressions", () => {
     ensureLoaded("browser-A");
     expect(restore).toHaveBeenCalledWith(history);
     expect(loadURL).not.toHaveBeenCalledWith("https://example.org/velho");
+  });
+
+  it("does not cache a blank browser view over a tab waiting for the system key", () => {
+    const globals = {
+      appState: { services: [{ id: "tab", kind: "browser", startUrl: "https://example.org/start" }] },
+      awaitingBrowserRestore: new Set(["tab"]),
+      suspendedBrowserUrls: new Map<string, string>(),
+      suspendedBrowserHistory: new Map(),
+      browserRestoreUrl,
+      browserHistorySnapshot: () => undefined,
+    };
+    const remember = runtimeFunction("rememberBrowserNavigation", globals);
+    const contents = {
+      getURL: () => "about:blank",
+      navigationHistory: { getAllEntries: () => [], getActiveIndex: () => -1 },
+    };
+    remember("tab", contents);
+    expect(globals.suspendedBrowserUrls.has("tab")).toBe(false);
+    globals.awaitingBrowserRestore.clear();
+    remember("tab", { ...contents, getURL: () => "https://example.org/current" });
+    expect(globals.suspendedBrowserUrls.get("tab")).toBe("https://example.org/current");
   });
 
   it("does not create the CRM renderer at window boot", () => {

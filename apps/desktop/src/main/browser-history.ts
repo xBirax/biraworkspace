@@ -197,6 +197,12 @@ export class BrowserHistoryStore {
   private entries: HistoryEntry[] = [];
   private tabsById: Record<string, SessionTab> = {};
   private loaded = false;
+  // Changes made before the encrypted baseline becomes readable.
+  private pendingWrite = false;
+  private discardStoredEntries = false;
+  private removedUrls = new Set<string>();
+  private pendingTitles = new Map<string, string>();
+  private closedTabs = new Set<string>();
   private unreadableRaw: string | undefined;
   private saveTimer: NodeJS.Timeout | undefined;
 
@@ -216,43 +222,75 @@ export class BrowserHistoryStore {
     }
   }
 
+  get waitingForHistory(): boolean {
+    return !this.loaded;
+  }
+
   private load(): void {
     if (this.loaded) return;
-    this.loaded = true;
-    if (!this.persistent() || !fs.existsSync(this.filePath)) return;
     let raw: string;
     try {
+      if (!this.persistent()) {
+        // Distinguish a new profile from a locked or inaccessible existing one.
+        fs.statSync(this.filePath);
+        return;
+      }
       raw = fs.readFileSync(this.filePath, "utf8");
-    } catch {
-      // Arquivo preso agora (antivírus): tenta de novo depois, e até lá não grava —
-      // o flush com a lista vazia apagava o histórico bom.
-      this.loaded = false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") this.finishLoad();
       return;
     }
+
     try {
-      const wrapper = JSON.parse(raw) as {
-        ciphertext?: unknown;
-      };
+      const wrapper = JSON.parse(raw) as { ciphertext?: unknown };
       if (typeof wrapper.ciphertext !== "string") throw new Error("Histórico sem conteúdo cifrado");
-      const payload = JSON.parse(
-        this.storage.decryptString(Buffer.from(wrapper.ciphertext, "base64")),
-      ) as Partial<HistoryPayload>;
-      this.entries = pruneHistory(
-        Array.isArray(payload.entries) ? payload.entries.filter(isEntry) : [],
-        this.now(),
-      );
+      let plaintext: string;
+      try {
+        plaintext = this.storage.decryptString(Buffer.from(wrapper.ciphertext, "base64"));
+      } catch {
+        // A temporarily inaccessible system key can also fail after the availability check.
+        return;
+      }
+      const payload = JSON.parse(plaintext) as Partial<HistoryPayload>;
+      const entries = new Map<string, HistoryEntry>();
+      if (!this.discardStoredEntries && Array.isArray(payload.entries)) {
+        for (const entry of payload.entries.filter(isEntry)) {
+          if (!this.removedUrls.has(entry.url)) {
+            entries.set(entry.url, { ...entry, title: this.pendingTitles.get(entry.url) ?? entry.title });
+          }
+        }
+      }
+      for (const entry of this.entries) {
+        const prior = entries.get(entry.url);
+        entries.set(entry.url, { ...entry, title: entry.title || prior?.title || "",
+          visitCount: entry.visitCount + (prior?.visitCount ?? 0) });
+      }
+      this.entries = pruneHistory([...entries.values()], this.now());
       for (const [id, tab] of Object.entries(payload.tabs ?? {})) {
-        if (isTab(tab)) this.tabsById[id] = { url: tab.url, title: cleanTitle(tab.title, tab.url) };
+        if (!this.closedTabs.has(id) && !this.tabsById[id] && isTab(tab)) {
+          this.tabsById[id] = { url: tab.url, title: cleanTitle(tab.title, tab.url) };
+        }
       }
     } catch {
-      // Arquivo ilegível (outra conta do Windows, corrompido): começa vazio.
-      this.entries = [];
-      this.tabsById = {};
+      // Preserve malformed data before the first successful replacement.
       this.unreadableRaw = raw;
     }
+    this.finishLoad();
+  }
+
+  private finishLoad(): void {
+    this.loaded = true;
+    const changed = this.pendingWrite;
+    this.pendingWrite = false;
+    this.removedUrls.clear();
+    this.pendingTitles.clear();
+    this.closedTabs.clear();
+    this.discardStoredEntries = false;
+    if (changed) this.scheduleSave();
   }
 
   private scheduleSave(): void {
+    if (!this.loaded) this.pendingWrite = true;
     if (!this.persistent()) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => this.flush(), this.saveDelayMs);
@@ -261,6 +299,7 @@ export class BrowserHistoryStore {
 
   /** Grava já (fechamento do app). Falha de disco não derruba quem chamou. */
   flush(): void {
+    this.load();
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
     if (!this.loaded || !this.persistent()) return;
@@ -289,6 +328,10 @@ export class BrowserHistoryStore {
 
   title(url: string, title: string): void {
     this.load();
+    if (!this.loaded && isRecordableUrl(url) && cleanTitle(title, url)) {
+      this.pendingTitles.set(url, cleanTitle(title, url));
+      this.pendingWrite = true;
+    }
     const next = updateHistoryTitle(this.entries, url, title);
     if (next.some((entry, index) => entry !== this.entries[index])) {
       this.entries = next;
@@ -304,12 +347,22 @@ export class BrowserHistoryStore {
 
   remove(url: string): void {
     this.load();
+    if (!this.loaded && isRecordableUrl(url)) {
+      this.removedUrls.add(url);
+      this.pendingTitles.delete(url);
+    }
     this.entries = this.entries.filter((entry) => entry.url !== url);
     this.scheduleSave();
   }
 
   clear(): void {
     this.load();
+    if (!this.loaded) {
+      this.discardStoredEntries = true;
+      this.pendingWrite = true;
+      this.removedUrls.clear();
+      this.pendingTitles.clear();
+    }
     this.entries = [];
     this.flush();
   }
@@ -324,6 +377,10 @@ export class BrowserHistoryStore {
     const current = this.tabsById[serviceId];
     if (tab && !isRecordableUrl(tab.url)) return;
     if (!tab) {
+      if (!this.loaded) {
+        this.closedTabs.add(serviceId);
+        this.pendingWrite = true;
+      }
       if (!current) return;
       delete this.tabsById[serviceId];
     } else {

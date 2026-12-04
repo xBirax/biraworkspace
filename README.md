@@ -1,10 +1,10 @@
 # BiraWorkspace — candidato local
 
-Versão 0.2.0-local.1 para testes neste Windows. Derivada do ADRWorkspace 0.1.53 (5c19a7b), em uma pasta independente. A documentação anterior está em [docs/README-ADR-ORIGINAL.md](docs/README-ADR-ORIGINAL.md) e descreve o produto de origem, não esta versão pessoal.
+Versão 0.2.0-local.4 para Windows x64. Derivada do ADRWorkspace 0.1.53 (5c19a7b), em uma pasta independente. A documentação anterior está em [docs/README-ADR-ORIGINAL.md](docs/README-ADR-ORIGINAL.md) e descreve o produto de origem, não esta versão pessoal.
 
 ## Abrir neste PC
 
-Dê dois cliques em **Iniciar BiraWorkspace.cmd** nesta pasta. O executável fica em `apps/desktop/release/win-unpacked/biraworkspace.exe`; mantenha a pasta `win-unpacked` inteira.
+Para instalar no Windows x64, baixe o instalador na [página da versão 0.2.0-local.4](https://github.com/xBirax/biraworkspace/releases/tag/v0.2.0-local.4). Para abrir uma compilação local, dê dois cliques em **Iniciar BiraWorkspace.cmd** nesta pasta. O executável fica em `apps/desktop/release/win-unpacked/biraworkspace.exe`; mantenha a pasta `win-unpacked` inteira.
 
 O perfil pessoal é `%APPDATA%\BiraWorkspace`. O modo de desenvolvimento usa `%APPDATA%\BiraWorkspace Dev`. Nenhum perfil ADR foi importado ou substituído. Faça login diretamente nos serviços desejados; não há login no CRM.
 

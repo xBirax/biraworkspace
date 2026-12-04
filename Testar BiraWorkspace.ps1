@@ -7,6 +7,11 @@ foreach ($task in @('build','typecheck','lint','test')) {
 }
 & node.exe scripts/run-electron-test.cjs scripts/verify-tab-diagnostics.cjs
 if ($LASTEXITCODE -ne 0) { throw 'Falhou: exportacao de falhas de navegacao' }
+$translationPython = Join-Path $env:LOCALAPPDATA 'BiraWorkspace/translation/venv/Scripts/python.exe'
+& $translationPython -I -X utf8 scripts/benchmark-spanish-detection.py apps/desktop/src/main/translate-worker.py
+if ($LASTEXITCODE -ne 0) { throw 'Falhou: detecção de idiomas' }
+& node.exe scripts/run-electron-test.cjs scripts/verify-visible-message-work.cjs
+if ($LASTEXITCODE -ne 0) { throw 'Falhou: observação das mensagens visíveis' }
 & node.exe scripts/run-electron-test.cjs scripts/verify-personal-runtime.cjs
 if ($LASTEXITCODE -ne 0) { throw 'Falhou: Electron pessoal' }
 & node.exe scripts/run-electron-test.cjs scripts/verify-electron-network.cjs

@@ -4,9 +4,11 @@
   const {ipcRenderer} = require('electron');
   const D = window.CRMWADom, same = window.CRMWAUtils.isSameComposerText;
   let prefs, epoch = 0, busy = false, dispatching = false, running = false, dirty = false, timer;
+  let viewport, initialized = false, firstVisibleBatch = true, lastScanAt = -Infinity;
   const seen = new WeakMap();
   const cache = new Map();
   let readVersion = 0;
+  let contextRetry, retryDelay = 250;
   let panel, buttons = [], notice, current, signature, reading = false, saving = false, checkedAt = 0;
   let trigger, choices, compactSlot, reviewToggle, pendingReview;
   const languages = [
@@ -240,6 +242,7 @@
     if (!slot) panel?.remove();else mount(slot);
     if (!next[2]) {updateContact(null,null);current=null;signature=undefined;return;}
     if (!matches(signature,next)) {
+      clearTimeout(contextRetry);retryDelay=250;firstVisibleBatch=true;
       signature=next;current=null;updateContact(null,null);renderChoice();checkedAt=0;status('Identificando conversa…');
     }
     if (reading || saving || performance.now()-checkedAt<15000 && checkedAt!==0) return;
@@ -257,22 +260,36 @@
     } catch {
       if (version===readVersion) {current=null;updateContact(null,null);renderChoice();status('Aguardando conversa…');}
     }
-    finally {reading=false;}
+    finally {
+      reading=false;
+      clearTimeout(contextRetry);
+      if (current) retryDelay=250;
+      if (!disposed && !document.hidden && (!current || !matches(next,snapshot()))) {
+        contextRetry=setTimeout(() => {checkedAt=0;void syncControl();}, retryDelay);
+        retryDelay=Math.min(retryDelay*2,4000);
+      }
+    }
   }
 
   function schedule() {
     if (!prefs || timer) return;
-    timer = setTimeout(() => { timer = null; void scan(); }, 160);
+    // An isolated new message can start on the next frame. Coalesce sustained scroll events.
+    const delay = firstVisibleBatch ? 16 : Math.max(16, 160 - (performance.now() - lastScanAt));
+    timer = setTimeout(() => { timer = null; void scan(); }, delay);
   }
   async function scan() {
+    lastScanAt = performance.now();
     void syncControl();
     if (!prefs.incoming || document.hidden) return;
     if (running) { dirty = true; return; }
     running = true;
     const version = epoch;
     try {
-      for (const row of D.visibleIncomingBubbles().reverse()) {
+      const rows = viewport?.rows() || [];
+      if (rows.length) firstVisibleBatch = false;
+      for (const row of rows.reverse()) {
         if (epoch !== version || !prefs.incoming || document.hidden) break;
+        if (!D.isIncomingRow(row)) continue;
         const box = D.primaryDataIdEl(row);
         if (!box?.isConnected) continue;
         const {top,bottom} = box.getBoundingClientRect();
@@ -433,9 +450,21 @@
   }
   document.addEventListener('keydown',e=>intercept(e,true),true);
   document.addEventListener('click',e=>intercept(e,false),true);
+  function syncViewport() {
+    if (initialized && prefs?.incoming) {
+      viewport ??= window.biraVisibleMessages('div[role="row"]', schedule, ['data-id','role']);
+    } else if (viewport) {
+      viewport.close();
+      viewport = undefined;
+    }
+  }
   function configure(value) {
+    if (disposed) return;
+    const wasTracking = !!viewport;
     epoch++;prefs=value;cache.clear();
-    document.querySelectorAll('[data-bira-translation]').forEach(el=>el.remove());
+    syncViewport();
+    firstVisibleBatch=true;clearTimeout(timer);timer=null;
+    if (wasTracking) document.querySelectorAll('[data-bira-translation]').forEach(el=>el.remove());
     schedule();
   }
   ipcRenderer.on('bira:translation-settings',(_e,value)=>configure(value));
@@ -453,14 +482,22 @@
     if (!prefs) {clearTimeout(retry);retry=setTimeout(readPreferences,1000);}
   }
   async function init() {
+    initialized = true;
+    syncViewport();
     void readPreferences();
-    const observer=new MutationObserver(schedule);
-    observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-id']});
-    document.addEventListener('scroll',schedule,true);
+    const observer=new MutationObserver(records => {
+      // Composer controls also mount in empty chats, before any message appears.
+      if (!prefs || document.hidden) return;
+      if (signature && records.every(record =>
+          signature[1]?.contains(record.target) || record.target.parentElement?.closest('[role="row"]'))) return;
+      if (!matches(signature,snapshot())) schedule();
+    });
+    observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-selected']});
+
     document.addEventListener('visibilitychange',schedule);
     // The chat list can recycle a selected row between contacts with identical names.
     const heartbeat=setInterval(()=>{ if (!document.hidden) {checkedAt=0;void syncControl();} },15000);
-    addEventListener('pagehide',()=>{disposed=true;epoch++;observer.disconnect();clearTimeout(retry);clearTimeout(timer);clearInterval(heartbeat);},{once:true});
+    addEventListener('pagehide',()=>{disposed=true;epoch++;viewport?.close();observer.disconnect();clearTimeout(retry);clearTimeout(contextRetry);clearTimeout(timer);clearInterval(heartbeat);},{once:true});
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init,{once:true});
   else void init();

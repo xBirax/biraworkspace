@@ -43,8 +43,10 @@ app.whenReady().then(async()=>{
     if(initialReads===2)await new Promise(r=>{releasePreferences=r});
     return prefs();
   });
-  let holdRead=false,releaseRead;
+  let holdRead=false,releaseRead, missingAt, recoveredAfter;
   ipcMain.handle('bira:translation-chat',async()=>{
+    if (missingAt === undefined) { missingAt = performance.now(); return null; }
+    recoveredAfter ??= performance.now() - missingAt;
     const snapshot=context();
     if(holdRead){holdRead=false;await new Promise(resolve=>{releaseRead=resolve})}
     return snapshot;
@@ -76,16 +78,18 @@ app.whenReady().then(async()=>{
   }
   console.log('fixture',await js("({hidden:document.hidden,rows:document.querySelectorAll('#main [role=row]').length})"));
   await js("editor.innerText='Rascunho inicial';editor.focus();true");
-  const editorPoint=await js("(()=>{const r=editor.getBoundingClientRect();return {x:Math.round(r.left+4),y:Math.round(r.top+4)}})()");
-  for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,button:'left',clickCount:1,...editorPoint});
-  await wait(100);
-  for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode:'Return'});
-  await wait(150);
+  // Exercise the pre-initialization guard on this editor without depending on OS focus.
+  // The sending and review scenarios below use native keyboard and mouse input.
+  const blocked = await js("!editor.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}))");
+  assert.equal(blocked, true);
+  await until("document.querySelector('[data-bira-chat-controls]')?.shadowRoot?.querySelector('[role=status]')?.textContent.includes('Carregando')");
   console.log('inicialização',initialReads,await js("({foco:document.activeElement===editor,enviadas:sent.length,status:document.querySelector('[data-bira-chat-controls]')?.shadowRoot?.querySelector('[role=status]')?.textContent})"));
-  assert.equal(await js("document.querySelector('[data-bira-chat-controls]')?.shadowRoot?.querySelector('[role=status]')?.textContent.includes('Carregando')"),true);
   assert.equal(await js("editor.innerText"),'Rascunho inicial');assert.equal(await js("sent.length"),0);
   for(let i=0;i<25&&!releasePreferences;i++)await wait(100);
   assert.equal(typeof releasePreferences,'function');releasePreferences();
+  for (let i = 0; i < 170 && recoveredAfter === undefined; i++) await wait(100);
+  console.log('Recuperação do idioma do contato (ms)', recoveredAfter);
+  assert(recoveredAfter < 3000, 'a conversa recém-disponível precisa de uma nova leitura');
   const incoming=await until("document.querySelector('[data-id=false_fixture] [data-bira-translation]')?.innerText");
   assert.match(incoming,/pacote/i);
   assert(incoming.includes(url));
@@ -95,6 +99,16 @@ app.whenReady().then(async()=>{
   }
   assert.match(await until("document.querySelector('[data-id=false_spanish] [data-bira-translation]')?.innerText"),/pacote/i);
   assert.equal(await js("document.querySelector('[data-id=false_portuguese] [data-bira-translation]')===null"),true);
+  for (const [source, expected] of [
+    ['¿Me pasas el comprobante?', /comprovante/i],
+    ['Vale, te aviso.', /(?:tudo bem|certo|ok).*aviso/i],
+    ['Ya te envié la factura.', /fatura/i],
+    ['Te lo confirmo hoy.', /confirmo.*hoje/i],
+  ]) {
+    const answer = await translator.translate(source, 'pt');
+    assert(!answer.unchanged, source);
+    assert.match(answer.text, expected, source);
+  }
   for(const text of ['Olá','Combinado!','blz','manda o link','show','Ok 👍','Olha isso: https://example.com/very/long/english/path']) {
     assert.equal((await translator.translate(text,'pt')).unchanged,true,text);
   }
@@ -255,6 +269,14 @@ app.whenReady().then(async()=>{
   await until('!'+dialog);await until(active+"==='es'");
   assert.equal(await js(toggle+".getAttribute('aria-checked')"),'false');
   assert.equal(await js('sent.length'),6);assert.equal(await js('editor.innerText'),draft);
+  // Incoming translation can be disabled independently of the outgoing Spanish picker.
+  win.webContents.send('bira:translation-settings', {...prefs(),incoming:false});
+  await until("document.querySelectorAll('[data-bira-translation]').length===0");
+  await write();enter();
+  assert.match(await until('sent[6]'), /reunión/i);
+  assert.equal(await js("document.querySelectorAll('[data-bira-translation]').length"), 0);
+  win.webContents.send('bira:translation-settings', prefs());
+  await until("!!document.querySelector('[data-id=false_spanish] [data-bira-translation] strong')");
   console.log(JSON.stringify({english,spanish,portuguese:draft,clickedAllDestinations:true,staleReadIgnored:true,duplicateBlocked:true,failurePreservesDraft:true,editCancelsSend:true,chatSwitchCancelsSend:true}));
 
 }).catch(err=>{console.error(err);process.exitCode=1}).finally(()=>{

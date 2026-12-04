@@ -155,6 +155,61 @@ describe("BrowserHistoryStore", () => {
     expect(store.search("")).toHaveLength(1);
   });
 
+  it.each(["unavailable", "decrypt-fails"])("recupera histórico e abas após %s", (failure) => {
+    const file = tempFile();
+    const old = new BrowserHistoryStore(file, storage(), () => 1000);
+    const url = "https://example.com/old", other = "https://example.com/new";
+    old.visit(url, "Antiga");
+    old.visit(other, "Remover");
+    for (const id of ["keep", "close", "move"]) old.setTab(id, {url, title:"Antiga"});
+    old.flush();
+    const bytes = fs.readFileSync(file);
+    let locked = true;
+    const key = storage();
+    const session = new BrowserHistoryStore(file, {
+      ...key,
+      isEncryptionAvailable: () => !locked || failure !== "unavailable",
+      decryptString: buffer => {
+        if (locked) throw Error("Chave indisponível");
+        return key.decryptString(buffer);
+      },
+    }, () => 2000);
+    expect(session.restoreTabs(() => true)).toEqual({});
+    expect(session.waitingForHistory).toBe(true);
+    session.visit(url, "");
+    session.title(url, "Atualizada");
+    session.remove(other);
+    session.setTab("move", {url:other, title:"Movida"});
+    session.setTab("close", null);
+    session.flush();
+    expect(fs.readFileSync(file)).toEqual(bytes);
+    locked = false;
+    session.flush();
+    session.flush();
+    const reopened = new BrowserHistoryStore(file, storage(), () => 3000);
+    expect(reopened.search("")).toEqual([{url, title:"Atualizada", visitCount:2, lastVisitedAt:2000}]);
+    expect(reopened.restoreTabs(() => true)).toEqual({
+      keep:{url, title:"Antiga"}, move:{url:other, title:"Movida"},
+    });
+  });
+
+  it("respeita limpar histórico e revisitar enquanto a chave está indisponível", () => {
+    const file = tempFile();
+    const url = "https://example.com/before";
+    const old = new BrowserHistoryStore(file, storage(), () => 1000);
+    old.visit(url, "Original");
+    old.setTab("old", {url, title:"Original"});
+    old.flush();
+    let unlocked = false;
+    const current = new BrowserHistoryStore(file, {...storage(), isEncryptionAvailable:() => unlocked}, () => 2000);
+    current.clear();
+    current.visit(url, "Outra visita");
+    unlocked = true;
+    current.flush();
+    expect(current.search("")).toEqual([{url, title:"Outra visita", visitCount:1, lastVisitedAt:2000}]);
+    expect(current.restoreTabs(() => true)["old"]?.url).toBe(url);
+  });
+
   it("limpar apaga o histórico mas mantém as abas abertas", () => {
     const file = tempFile();
     const store = new BrowserHistoryStore(file, storage(), () => 1000);
