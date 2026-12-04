@@ -1438,7 +1438,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   function rememberBrowserNavigation(id: string, contents: WebContents): void {
     const svc = appState.services.find((s) => s.id === id);
-    if (svc?.kind !== "browser") return;
+    if (svc?.kind !== "browser" || awaitingBrowserRestore.has(id)) return;
     try {
       const url = contents.getURL();
       if (url) suspendedBrowserUrls.set(id, browserRestoreUrl(svc.startUrl, url));
@@ -2304,16 +2304,16 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     if (!view || !svc) return;
     const bounds = view.getBounds();
     if (bounds.width < 200 || bounds.height < 200) return;
-    // A default navigation here would overwrite the saved tab before its URL can be read.
-    if (awaitingBrowserRestore.has(serviceId) && !pendingServiceUrls.has(serviceId)) return;
-    needsInitialLoad.delete(serviceId);
-    view.webContents.setBackgroundThrottling(false);
     const pendingEntry = pendingServiceUrls.get(serviceId);
     pendingServiceUrls.delete(serviceId);
     // Pedido de mais de 1 min (a aba não chegou a ter tamanho): não reabrir um
     // convite velho quando a pessoa entrar na aba por conta própria.
     const pending =
       pendingEntry && Date.now() - pendingEntry.at < 60_000 ? pendingEntry.url : undefined;
+    // Only a fresh explicit destination may bypass encrypted tab restoration.
+    if (awaitingBrowserRestore.has(serviceId) && !pending) return;
+    needsInitialLoad.delete(serviceId);
+    view.webContents.setBackgroundThrottling(false);
     const restoreUrl =
       pending ??
       (svc.kind === "browser"
