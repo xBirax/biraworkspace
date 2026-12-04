@@ -11,9 +11,6 @@ import tempfile
 if os.name == 'nt':
     runtime_path = os.add_dll_directory(str(Path(sys.executable).parent))
 
-import ctranslate2
-import sentencepiece
-from lingua import Language, LanguageDetectorBuilder
 
 models = {}
 
@@ -37,6 +34,9 @@ def words(text):
 
 
 def load_model(folder, pair):
+    import ctranslate2
+    import sentencepiece
+
     model_dir = folder / "model"
     if pair == "en_pt":
         # O primeiro token de cada segmento seleciona a variante neste modelo OPUS.
@@ -68,21 +68,52 @@ def incoming_language(text):
     tokens = words(evidence)
     if not tokens:
         return None
-    phrase = " ".join(tokens)
+    # Inverted punctuation alone is insufficient (quotes, names or mixed-language messages).
+    if evidence.lstrip().startswith("¿") and len(tokens) >= 3 and tokens[0] in {
+        "puedes", "podrías", "cuándo", "cuánto", "cuántos", "tienes", "dónde"
+    } and not {"você", "não", "vocês"}.intersection(tokens):
+        return "es"
+    return classify_phrase(" ".join(tokens))
+
+
+@lru_cache(maxsize=256)
+def classify_phrase(phrase):
+    tokens = phrase.split()
     if ({"vc", "vcs", "vamo", "bora", "blz", "vlw", "obg", "voce", "você", "nao", "não"} & set(tokens)
             or phrase in {"ok", "okay", "show", "top", "ola", "olá", "legal", "kkk", "sim"}):
         return None
+    # Require distinctive Spanish combinations in short commercial replies.
+    if (re.match(r"^(?:me (?:pasas|mandas|envías) (?:el|la|los|las) |"
+                 r"ya (?:te|lo|la|les) (?:envié|mandé|enviamos|mandamos)\b)", phrase)
+            or (re.match(r"^(?:te|me) (?:lo|la) ", phrase)
+                and {"hoy", "mañana", "luego"}.intersection(tokens))
+            or phrase == "vale te aviso"):
+        return "es"
+    # A short thank-you with its Spanish preposition can be unambiguous before the model is warm.
+    if 3 <= len(tokens) <= 6 and (phrase.startswith("gracias por ") or phrase.startswith("muchas gracias por ")):
+        return "es"
     # Short greetings can be distinctive even with little statistical evidence.
-    if phrase in {"hola", "gracias", "muchas gracias", "buenos días", "buenas noches"}:
+    if phrase in {
+        "hola", "gracias", "muchas gracias", "muchísimas gracias", "buenos días", "buenos dias",
+        "buenas tardes", "buenas noches", "hasta mañana", "hasta luego", "hasta pronto",
+        "por supuesto", "de acuerdo", "qué tal",
+    }:
         return "es"
     if phrase in {"hi", "hello", "thanks", "thank you", "good morning", "yes"}:
         return "en"
-    scores = detector.compute_language_confidence_values(phrase)
+    scores = language_detector().compute_language_confidence_values(phrase)
     best = scores[0]
     threshold = 0.85 if len(tokens) < 3 else 0.78
     if best.value < threshold:
         return None
-    return {Language.ENGLISH: "en", Language.SPANISH: "es"}.get(best.language)
+    return {"ENGLISH": "en", "SPANISH": "es"}.get(best.language.name)
+
+
+@lru_cache(maxsize=1)
+def language_detector():
+    from lingua import Language, LanguageDetectorBuilder
+
+    return LanguageDetectorBuilder.from_languages(Language.PORTUGUESE, Language.ENGLISH, Language.SPANISH).build()
 
 
 # For outgoing English, interpret an unqualified request for "valores" as a
@@ -254,6 +285,17 @@ def apply_glossary(line, entries, infer):
     return "".join(parts)
 
 
+def spanish_to_brazilian(line, infer):
+    translated = infer(line)
+    # OPUS occasionally copies these common Spanish nouns into an otherwise Portuguese sentence.
+    for original, local in (("comprobante", "comprovante"), ("factura", "fatura")):
+        if re.search(r"\b(?:el|la|los|las|un|una|mi|tu|su)\s+" + original + r"s?\b", line, re.I):
+            translated = re.sub(r"\b" + original + r"(s?)\b", lambda m: local + m[1], translated, flags=re.I)
+    if re.match(r"^vale\s*,\s*te\b", line, re.I):
+        translated = re.sub(r"^vale(?=\s*,)", "Tudo bem", translated, flags=re.I)
+    return translated
+
+
 def translate(text, target, glossary=None):
     segments = link.split(text)
     prose = " ".join(segments[::2])
@@ -309,6 +351,8 @@ def translate(text, target, glossary=None):
                    for term, target in commercial_terms.items()) and line[:1].isupper():
                 return translated_line[:1].upper() + translated_line[1:]
             return translated_line
+        if pair == "es_pt":
+            return spanish_to_brazilian(match[0], infer)
         return business_line(match[0], infer) if pair == "pt_en" else infer(match[0])
 
     # Keep link boundaries and original whitespace, including CRLF and blank lines.
@@ -330,7 +374,6 @@ if sys.argv[1] == "--check-model":
     sys.exit(0)
 
 root = Path(sys.argv[1])
-detector = LanguageDetectorBuilder.from_languages(Language.PORTUGUESE, Language.ENGLISH, Language.SPANISH).build()
 for line in sys.stdin:
     try:
         request = json.loads(line)

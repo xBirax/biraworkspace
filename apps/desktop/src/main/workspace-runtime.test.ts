@@ -233,6 +233,8 @@ describe("window orchestration regressions", () => {
     const loadURL = vi.fn(async () => undefined);
     const restore = vi.fn(async () => undefined);
     const globals = {
+      applyBackgroundThrottle: no,
+      awaitingBrowserRestore: new Set(["browser-A"]),
       needsInitialLoad: new Set(["browser-A"]),
       serviceViews: new Map([
         [
@@ -253,6 +255,10 @@ describe("window orchestration regressions", () => {
       setTimeout: no,
     };
     const ensureLoaded = runtimeFunction("ensureServiceLoaded", globals);
+    ensureLoaded("browser-A");
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(globals.needsInitialLoad.has("browser-A")).toBe(true);
+    globals.awaitingBrowserRestore.clear();
     ensureLoaded("browser-A");
     expect(loadURL).toHaveBeenCalledWith("https://example.org/current");
     const history = {

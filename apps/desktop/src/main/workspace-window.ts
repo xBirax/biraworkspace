@@ -1385,13 +1385,34 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   // Reabrir o app onde as abas estavam: cada aba volta no último endereço (a
   // primeira carga usa suspendedBrowserUrls, ver ensureServiceLoaded). Aba que
   // não existe mais sai do arquivo aqui.
-  for (const [id, tab] of Object.entries(
-    browserHistory.restoreTabs((id) =>
-      appState.services.some((s) => s.id === id && s.kind === "browser" && !s.deletedAt),
-    ),
-  )) {
-    suspendedBrowserUrls.set(id, tab.url);
-    if (tab.title) browserTitles.set(id, tab.title);
+  const awaitingBrowserRestore = new Set<string>();
+  let browserRestoreTimer: NodeJS.Timeout | undefined;
+  function restoreBrowserTabs(): void {
+    const tabs = browserHistory.restoreTabs((id) =>
+      appState.services.some((svc) => svc.id === id && svc.kind === "browser" && !svc.deletedAt),
+    );
+    for (const [id, tab] of Object.entries(tabs)) {
+      if (suspendedBrowserUrls.has(id)) continue;
+      suspendedBrowserUrls.set(id, tab.url);
+      if (tab.title) browserTitles.set(id, tab.title);
+    }
+  }
+  restoreBrowserTabs();
+  if (browserHistory.waitingForHistory) {
+    for (const svc of appState.services) {
+      if (svc.kind === "browser" && !svc.deletedAt) awaitingBrowserRestore.add(svc.id);
+    }
+    const retryRestore = (delay: number): void => {
+      browserRestoreTimer = setTimeout(() => {
+        restoreBrowserTabs();
+        if (browserHistory.waitingForHistory) retryRestore(Math.min(delay * 2, 30_000));
+        else {
+          awaitingBrowserRestore.clear();
+          layout();
+        }
+      }, delay);
+    };
+    if (awaitingBrowserRestore.size) retryRestore(1000);
   }
   /** Última faixa enviada (JSON), para não reenviar a cada broadcastState. */
   let lastBrowserTabs = "";
@@ -2283,6 +2304,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     if (!view || !svc) return;
     const bounds = view.getBounds();
     if (bounds.width < 200 || bounds.height < 200) return;
+    // A default navigation here would overwrite the saved tab before its URL can be read.
+    if (awaitingBrowserRestore.has(serviceId) && !pendingServiceUrls.has(serviceId)) return;
     needsInitialLoad.delete(serviceId);
     view.webContents.setBackgroundThrottling(false);
     const pendingEntry = pendingServiceUrls.get(serviceId);
@@ -5386,6 +5409,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   /** Grava a visita e o endereço atual da aba (para reabrir o app nela). */
   function recordBrowserVisit(serviceId: string, url: string, title: string): void {
+    if (awaitingBrowserRestore.delete(serviceId)) needsInitialLoad.delete(serviceId);
     browserHistory.visit(url, title);
     browserHistory.setTab(serviceId, { url, title });
     if (isRecordableUrl(url)) notifyHistoryChanged();
@@ -7668,6 +7692,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     if (crmGateTimer) clearInterval(crmGateTimer);
     clearInterval(hibernationTimer);
     clearInterval(privacyTimer);
+    clearTimeout(browserRestoreTimer);
     clearTimeout(toastTimer);
     clearTimeout(adBlockToolbarTimer);
     clearTimeout(revealTimer);

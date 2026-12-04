@@ -19,7 +19,7 @@ fs.writeFileSync(path.join(destPreload, "microsoft-badge-preload.cjs"), `${formA
 const vendor = path.resolve(root, "../../vendor/adr-crm-extension-0.15.5");
 const waDom = ["shared.js", "wa-dom.js"].map(file => fs.readFileSync(path.join(vendor, file), "utf8"));
 fs.copyFileSync(path.join(root, "src/main/translate-worker.py"), path.join(destPreload, "translate-worker.py"));
-const personalScripts = ["personal-privacy.cjs", "whatsapp-transcripts.cjs", "whatsapp-translation.cjs"].map(file => fs.readFileSync(path.join(root, "src/preload", file), "utf8"));
+const personalScripts = ["visible-messages.cjs", "personal-privacy.cjs", "whatsapp-transcripts.cjs", "whatsapp-translation.cjs"].map(file => fs.readFileSync(path.join(root, "src/preload", file), "utf8"));
 fs.writeFileSync(path.join(destPreload, "personal-privacy.cjs"), [formActivity, ...waDom, ...personalScripts].join("\n"));
 fs.copyFileSync(path.join(root, "src/preload/read-voice.js"), path.join(destPreload, "read-voice.js"));
 const wa = path.join(root, "node_modules/@wppconnect/wa-js");
