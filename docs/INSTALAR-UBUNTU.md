@@ -1,4 +1,4 @@
-# BiraWorkspace 0.2.0-local.3 no Ubuntu
+# BiraWorkspace 0.2.0-local.6 no Ubuntu
 
 Use o Ubuntu 24.04 LTS x86_64 com GNOME. Antes de formatar, copie a pasta completa de entrega para um disco externo que você conservará. As chaves das sessões Windows pertencem ao sistema de origem: num Linux novo, o primeiro login exige autenticar os serviços e ler os QR codes do WhatsApp.
 
@@ -8,7 +8,7 @@ Abra um terminal na pasta que contém os pacotes e confira o manifesto. Para ins
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./BiraWorkspace-0.2.0-local.3-amd64.deb
+sudo apt install ./BiraWorkspace-0.2.0-local.6-amd64.deb
 ```
 
 ## Trazer as contas do ADR Workspace
@@ -23,7 +23,7 @@ Se preferir o AppImage, mantenha o ícone e o integrador ao lado do arquivo. O i
 
 ```sh
 sudo apt install libfuse2t64
-sudo sh integrar-appimage-ubuntu.sh ./BiraWorkspace-0.2.0-local.3-x86_64.AppImage
+sudo sh integrar-appimage-ubuntu.sh ./BiraWorkspace-0.2.0-local.6-x86_64.AppImage
 ```
 
 Os dois formatos usam o mesmo perfil BiraWorkspace do usuário. Escolha um para o uso cotidiano.
@@ -38,7 +38,7 @@ python3 modelos/setup-translation.py
 sh modelos/setup-voice-linux.sh
 ```
 
-No Debian instalado, os mesmos scripts também ficam em `/opt/BiraWorkspace/resources/models/`. Os motores ficam em `${XDG_DATA_HOME:-$HOME/.local/share}/BiraWorkspace`. Após a preparação, tradução e transcrição processam o conteúdo localmente. Confira a prévia da tradução antes de enviar. A transcrição automática pode trocar palavras.
+No Debian instalado, os mesmos scripts também ficam em `/opt/BiraWorkspace/resources/models/`. Os motores ficam em `${XDG_DATA_HOME:-$HOME/.local/share}/BiraWorkspace`. Após a preparação, tradução e transcrição processam o conteúdo localmente. No WhatsApp, nada é processado sozinho: clique em **Traduzir** na mensagem recebida ou em **Transcrever áudio** no áudio. O botão de tradução aparece no que não parece português e tem mais de uma palavra. Confira a prévia da tradução antes de enviar. A transcrição pode trocar palavras.
 
 ## Fazer e restaurar um backup
 

@@ -117,6 +117,31 @@ describe("canHibernate", () => {
     await expect(messenger.controller.canHibernate("wa", "normal")).resolves.toBe(false);
   });
 
+  it("YouTube com 'manter em memória': o pin vale até 30 min sem som e sem uso, e conta do último play", async () => {
+    const MIN = 60_000;
+    let at = NOW;
+    const pinned = setup({
+      now: () => at,
+      serviceInfo: (id) => ({ kind: id === "wa" ? "whatsapp" : "youtube", keepAwake: id === "yt" }),
+    });
+    const yt = pinned.services.get("yt")!;
+    pinned.lastUsedAt.set("yt", NOW - 20 * MIN);
+    // Parado há 20 min: o pin ainda segura.
+    await expect(pinned.controller.canHibernate("yt", "normal")).resolves.toBe(false);
+    // Tocou som agora (em segundo plano, sem clique na aba): o relógio recomeça do play.
+    yt.audible = true;
+    await expect(pinned.controller.canHibernate("yt", "normal")).resolves.toBe(false);
+    yt.audible = false;
+    at = NOW + 29 * MIN;
+    await expect(pinned.controller.canHibernate("yt", "normal")).resolves.toBe(false);
+    // 30 min depois do último som: o pin cede e valem as regras normais.
+    at = NOW + 30 * MIN;
+    await expect(pinned.controller.canHibernate("yt", "normal")).resolves.toBe(true);
+    // Vídeo mudo ainda tocando continua protegido pela sonda de mídia.
+    yt.media = true;
+    await expect(pinned.controller.canHibernate("yt", "normal")).resolves.toBe(false);
+  });
+
   it("sonda de mídia travada: não hiberna, e não empilha outra sonda enquanto pendente", async () => {
     vi.useFakeTimers();
     try {

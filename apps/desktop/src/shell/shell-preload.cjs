@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("adrShell", {
   show: (surface, panelTab) => ipcRenderer.invoke("shell:show", surface, panelTab),
   reload: (hard) => ipcRenderer.invoke("shell:reload", Boolean(hard)),
   getState: () => ipcRenderer.invoke("shell:get-state"),
+  addCustomSite: (name, url) => ipcRenderer.invoke("shell:add-custom-site", name, url),
   addService: (kind, name, newGoogleAccount) =>
     ipcRenderer.invoke("shell:add-service", kind, name, newGoogleAccount),
   renameGoogleAccount: (profileId, name) =>

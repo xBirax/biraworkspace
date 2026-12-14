@@ -40,6 +40,7 @@ export {
   CRM_VIEW_ID,
   HIBERNATE_AFTER_MS,
   HIBERNATE_MINIMIZED_MS,
+  MEDIA_PIN_QUIET_MS,
   hibernateAfterMs,
   keepAwakeBlocksHibernation,
   maxLoadedViewsUnderPressure,

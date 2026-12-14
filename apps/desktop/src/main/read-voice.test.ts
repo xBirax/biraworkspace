@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 
 const reader = fs.readFileSync(new URL("../preload/read-voice.js", import.meta.url), "utf8");
 
-function page(viewOnce = false, signal?: AbortSignal) {
+function page(viewOnce = false, signal?: AbortSignal, samples = [[1, -1]], yieldTask = async () => {}) {
   const id = "ABCDEF0123456789";
   const message = { type: "ptt", id: { id, _serialized: "false_chat_" + id }, isViewOnce: viewOnce };
   const api = {
@@ -16,11 +16,11 @@ function page(viewOnce = false, signal?: AbortSignal) {
     location: { origin: "https://web.whatsapp.com" },
     document: { querySelector: () => ({ dataset: { id }, isConnected: true }) },
     CSS: { escape: (key: string) => key },
-    window: { WPP: { isReady: true, chat: api } },
+    window: { WPP: { isReady: true, chat: api }, scheduler: { yield: yieldTask } },
     Blob, Int16Array, signal,
     OfflineAudioContext: class {
       async decodeAudioData() {
-        return { duration: 1, length: 2, numberOfChannels: 1, getChannelData: () => [1, -1] };
+        return { duration: samples[0]!.length / 16000, length: samples[0]!.length, numberOfChannels: samples.length, getChannelData: (channel: number) => samples[channel] };
       }
     },
   };
@@ -54,4 +54,20 @@ it("ignora mensagens de reprodução única antes de carregar a mídia", async (
   const { api, run } = page(true);
   expect(await run()).toEqual({ error: "skip" });
   expect(api.downloadMedia).not.toHaveBeenCalled();
+});
+
+it("distingue silêncio digital de uma voz de amplitude mínima", async () => {
+  expect(await page(false, undefined, [[0, 0]]).run()).toEqual({error:"silent"});
+  const result = await page(false, undefined, [[1/32767, 0]]).run();
+  expect(Array.from(new Int16Array(result.pcm))).toEqual([1, 0]);
+});
+
+it("mantém a mistura dos canais e aceita cancelamento entre blocos de uma nota longa", async () => {
+  const stereo = await page(false, undefined, [[1, 0], [0, -1]]).run();
+  expect(Array.from(new Int16Array(stereo.pcm))).toEqual([16384,-16383]);
+  const controller = new AbortController();
+  const yieldTask = vi.fn(async () => { controller.abort(); });
+  const pending = page(false, controller.signal, [Array(65536).fill(0.5)], yieldTask);
+  expect(await pending.run()).toEqual({error:"gone"});
+  expect(yieldTask).toHaveBeenCalledOnce();
 });

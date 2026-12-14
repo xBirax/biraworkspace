@@ -50,6 +50,17 @@ describe("keepAwakeBlocksHibernation", () => {
     ).toBe(true);
   });
 
+  it("sem pressão, pin de mídia cede quando a aba está parada e sem som há muito tempo", () => {
+    const media = { keepAwake: true, pressure: "normal" as const, mediaService: true };
+    expect(keepAwakeBlocksHibernation({ ...media, audible: false, mediaQuiet: true })).toBe(false);
+    expect(keepAwakeBlocksHibernation({ ...media, audible: false, mediaQuiet: false })).toBe(true);
+    expect(keepAwakeBlocksHibernation({ ...media, audible: true, mediaQuiet: true })).toBe(true);
+    // Mensageiro não tem essa regra: o pin dele é para receber aviso, não para tocar.
+    expect(
+      keepAwakeBlocksHibernation({ keepAwake: true, pressure: "normal", audible: false, mediaService: false, mediaQuiet: true }),
+    ).toBe(true);
+  });
+
   it("pin de WhatsApp continua em critical", () => {
     expect(
       keepAwakeBlocksHibernation({

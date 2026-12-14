@@ -90,15 +90,24 @@ app.whenReady().then(async()=>{
   for (let i = 0; i < 170 && recoveredAfter === undefined; i++) await wait(100);
   console.log('Recuperação do idioma do contato (ms)', recoveredAfter);
   assert(recoveredAfter < 3000, 'a conversa recém-disponível precisa de uma nova leitura');
-  const incoming=await until("document.querySelector('[data-id=false_fixture] [data-bira-translation]')?.innerText");
+  const clickTranslate=require('../../../scripts/click-transcribe.cjs');
+  await until("!!document.querySelector('[data-id=false_fixture] [data-bira-translation] button')");
+  assert.equal(await js("!!document.querySelector('[data-bira-translation] strong')"),false,'nada é traduzido antes do clique');
+  await clickTranslate(win.webContents,'[data-id=false_fixture]','[data-bira-translation] button');
+  const incoming=await until("document.querySelector('[data-id=false_fixture] [data-bira-translation] strong')?.parentElement.innerText");
   assert.match(incoming,/pacote/i);
   assert(incoming.includes(url));
   for (const question of ['Where is the bus stop?', '¿Dónde está la parada de autobús?']) {
     const translated = await translator.translate(question, 'pt');
     assert.match(translated.text, /ônibus/i, 'Português brasileiro nas traduções recebidas');
   }
-  assert.match(await until("document.querySelector('[data-id=false_spanish] [data-bira-translation]')?.innerText"),/pacote/i);
-  assert.equal(await js("document.querySelector('[data-id=false_portuguese] [data-bira-translation]')===null"),true);
+  await clickTranslate(win.webContents,'[data-id=false_spanish]','[data-bira-translation] button');
+  assert.match(await until("document.querySelector('[data-id=false_spanish] [data-bira-translation] strong')?.parentElement.innerText"),/pacote/i);
+  // "Vamo" (coloquial) não é reconhecido como português pelo filtro local: ganha o botão, e o motor responde que já é português.
+  if(await js("!!document.querySelector('[data-id=false_portuguese] [data-bira-translation] button')")){
+    await clickTranslate(win.webContents,'[data-id=false_portuguese]','[data-bira-translation] button');
+    await until("document.querySelector('[data-id=false_portuguese] [data-bira-translation]')?.textContent==='Este texto já parece estar em português.'");
+  }
   for (const [source, expected] of [
     ['¿Me pasas el comprobante?', /comprovante/i],
     ['Vale, te aviso.', /(?:tudo bem|certo|ok).*aviso/i],
@@ -276,6 +285,8 @@ app.whenReady().then(async()=>{
   assert.match(await until('sent[6]'), /reunión/i);
   assert.equal(await js("document.querySelectorAll('[data-bira-translation]').length"), 0);
   win.webContents.send('bira:translation-settings', prefs());
+  await until("!!document.querySelector('[data-id=false_spanish] [data-bira-translation] button')");
+  await clickTranslate(win.webContents,'[data-id=false_spanish]','[data-bira-translation] button');
   await until("!!document.querySelector('[data-id=false_spanish] [data-bira-translation] strong')");
   console.log(JSON.stringify({english,spanish,portuguese:draft,clickedAllDestinations:true,staleReadIgnored:true,duplicateBlocked:true,failurePreservesDraft:true,editCancelsSend:true,chatSwitchCancelsSend:true}));
 

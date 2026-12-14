@@ -8,6 +8,9 @@ const results = path.join(root, '.test-results');
 fs.mkdirSync(results, {recursive:true});
 process.env.BIRA_TEST_HIDDEN = '1';
 process.env.BIRA_TEST_PROFILE = fs.mkdtempSync(path.join(results,'profile-'));
+// The offscreen Windows fixture needs rendering frames for IntersectionObserver.
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features','CalculateNativeWinOcclusion');
 app.setAppPath(path.join(root,'apps/desktop'));
 const errors = [];
 const requests = [];
@@ -75,6 +78,13 @@ app.whenReady().then(async()=>{
     await page.debugger.sendCommand('Runtime.evaluate',{contextId,expression:"Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'))"});
   }
   page.debugger.removeListener('message',collect);page.debugger.detach();
+  // Transcrever é só por clique: o botão aparece no áudio visível e nada é baixado antes dele.
+  const press=require('./click-transcribe.cjs');
+  const button='[data-id="false_fixture_visible"] [data-bira-transcript][data-state="manual"] button';
+  for(let i=0;i<60&&!await page.executeJavaScript(`!!document.querySelector(${JSON.stringify(button)})`);i++)await wait(100);
+  assert.deepEqual(await page.executeJavaScript('window.downloads'),[],'nenhum download antes do clique');
+  assert.equal(await page.executeJavaScript('document.querySelectorAll("[data-bira-transcript]").length'),1,'botão só no áudio visível');
+  await press(page,'[data-id="false_fixture_visible"]');
   for(let i=0;i<60&&!await page.executeJavaScript('!!window.finishVoice');i++)await wait(100);
   assert.deepEqual(await page.executeJavaScript('window.downloads'),['false_fixture_visible']);
   await invoke('hideAll');await wait(150);
@@ -114,7 +124,10 @@ app.whenReady().then(async()=>{
   await page.debugger.sendCommand('Input.dispatchKeyEvent',{type:'keyUp',key:'Alt',code:'AltLeft',windowsVirtualKeyCode:18});await wait(50);
   assert.match(await filter('message'),/blur/,'soltar Alt oculta');page.debugger.detach();
   await invoke('privacyPanel',true);await wait(100);
-  const overlay=webContents.getAllWebContents().find(w=>w.getURL().endsWith('/overlay.html'));
+  // A overlay carrega sob demanda: o privacyPanel acima a cria, então espera a página.
+  let overlay;
+  for(let i=0;i<100;i++){overlay=webContents.getAllWebContents().find(w=>w.getURL().endsWith('/overlay.html'));if(overlay&&!overlay.isLoading()&&await overlay.executeJavaScript('!document.getElementById("bira-privacy-ui")?.hidden').catch(()=>false))break;await wait(50);}
+  assert(overlay,'overlay carregada sob demanda');
   assert.equal(await overlay.executeJavaScript('document.getElementById("bira-privacy-ui").hidden'),false);
   assert.equal(await overlay.executeJavaScript('document.getElementById("privacy-messages").checked'),true);
   const write=fs.renameSync;

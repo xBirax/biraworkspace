@@ -1,12 +1,13 @@
 /* ADR Sales Intelligence Design System — tokens do shell desktop (dark padrão + light). */
 :root {
-  --bg: #0d1526;
-  --bar: #0a0f1e;
-  --card: #18263e;
-  --fg: #f8fafc;
-  --fg2: #e6edf3;
-  --muted: #9ca6af;
-  --dim: #54606c;
+  /* Escuro neutro: as superfícies se separam por camada e linha fina, não por matiz. */
+  --bg: #121418;
+  --bar: #0c0d10;
+  --card: #1d2026;
+  --fg: #f5f7fa;
+  --fg2: #e3e8ee;
+  --muted: #9aa4b2;
+  --dim: #5b6573;
   --accent: #10b981;
   --accent-soft: #6ee7b7;
   --accent-hover: #059669;
@@ -23,6 +24,27 @@
   --shadow-pop: 0 24px 60px -20px rgba(0, 0, 0, 0.75);
   --fast: 150ms;
   --normal: 250ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Forma e texto: toda tela usa esta escala, sem valores soltos. */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-pill: 999px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 14px;
+  --fs-xl: 17px;
+  --fs-2xl: 22px;
+  --control-h: 34px;
+  --disabled: 0.45;
+  --focus: var(--accent-soft);
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+  /* Derivadas: valem nos dois temas porque são resolvidas a partir das cores acima. */
+  --surface-subtle: color-mix(in srgb, var(--card) 45%, var(--bar));
+  --surface-selected: color-mix(in srgb, var(--accent) 12%, var(--bar));
+  --line-selected: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 :root[data-theme="light"] {
@@ -42,6 +64,7 @@
   --hover: rgba(15, 23, 42, 0.05);
   --shadow: 0 18px 40px -30px rgba(15, 23, 42, 0.12);
   --shadow-pop: 0 24px 60px -20px rgba(15, 23, 42, 0.28);
+  --scroll-thumb: rgba(15, 23, 42, 0.22);
 }
 
 * {
@@ -54,20 +77,38 @@ body {
   height: 100%;
   color: var(--fg);
   font-family: var(--adr-font);
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
 
 button {
   font-family: inherit;
-  transition: background var(--fast), border-color var(--fast), color var(--fast);
+  transition: background var(--fast), border-color var(--fast), color var(--fast), box-shadow var(--fast), opacity var(--fast);
 }
 
-button:focus-visible,
-input:focus-visible,
-a:focus-visible {
-  outline: 2px solid var(--accent);
+/* Um só anel de foco e uma só aparência de desabilitado em todas as telas. */
+:is(button, input, select, textarea, summary, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+:is(button, input, select, textarea):disabled {
+  opacity: var(--disabled);
+  cursor: default;
+}
+
+/* Entrada de painéis flutuantes (busca, notificações, avisos, diálogos). */
+@keyframes adr-fade {
+  from { opacity: 0; }
+}
+@keyframes adr-pop {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+}
+@keyframes adr-slide-left {
+  from { opacity: 0; transform: translateX(16px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 /* Tile de marca: glifo branco sobre a cor oficial do serviço.
@@ -75,7 +116,7 @@ a:focus-visible {
 .tile {
   display: grid;
   place-items: center;
-  border-radius: 9px;
+  border-radius: var(--r-md);
   flex-shrink: 0;
   overflow: hidden;
 }
@@ -161,31 +202,41 @@ a:focus-visible {
 }
 
 .kicker {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.22em;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--accent-soft);
 }
 
+/* Botões: secundário (padrão), primário e perigo. A altura e o raio são os mesmos nos três. */
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-h);
   border: 1px solid var(--line2);
   background: transparent;
-  color: var(--muted);
-  border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
+  color: var(--fg2);
+  border-radius: var(--r-md);
+  padding: 0 12px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   cursor: pointer;
 }
-.btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+  color: var(--fg);
 }
 /* Ação destrutiva se distingue de "Renomear" já em repouso, não só no hover. */
 .btn.danger {
   color: var(--danger-fg);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
 }
-.btn.danger:hover {
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
   border-color: var(--danger);
   color: var(--danger-fg);
 }
@@ -193,39 +244,56 @@ a:focus-visible {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--on-accent);
-  font-weight: 700;
-  padding: 10px 18px;
-  font-size: 13px;
-  border-radius: 10px;
-  box-shadow: 0 14px 30px -18px rgba(16, 185, 129, 0.5);
+  font-weight: 600;
+  padding: 0 16px;
+  font-size: var(--fs-md);
 }
-.btn.primary:hover {
+.btn.primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
   color: var(--on-accent);
 }
 
 .pill {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: rgba(148, 163, 184, 0.12);
   color: var(--muted);
 }
 
+input:not([type]),
 input[type="text"],
 input[type="email"],
 input[type="search"],
 input[type="number"],
+input[type="url"],
 select {
-  background: var(--card);
+  min-height: var(--control-h);
+  background: var(--bg);
   border: 1px solid var(--line2);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: var(--r-md);
+  padding: 6px 12px;
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-family: inherit;
+  transition: border-color var(--fast), box-shadow var(--fast);
+}
+:is(input:not([type]), input[type="text"], input[type="email"], input[type="search"], input[type="number"], input[type="url"], select):hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+/* Seta própria: a nativa do Windows destoa do resto do campo. */
+select {
+  appearance: none;
+  padding-right: 32px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select { appearance: auto; background-image: none; padding-right: 12px; }
 }
 input:disabled {
   background: var(--bg);

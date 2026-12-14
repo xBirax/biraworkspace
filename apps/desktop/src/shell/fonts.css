@@ -21,20 +21,22 @@
 }
 
 :root {
-  --adr-font: "Ubuntu", "Cantarell", "Noto Sans", system-ui, sans-serif;
+  /* No Windows, a fonte do sistema (tem o peso 600, que a Ubuntu embutida não tem).
+     A Ubuntu embutida segue como padrão no Linux. */
+  --adr-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Ubuntu", "Cantarell", "Noto Sans", system-ui, sans-serif;
 }
 
 /* Chromium scrollbars — same look on Windows and Linux */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2b3a45 transparent;
+  scrollbar-color: var(--scroll-thumb, #2b3a45) transparent;
 }
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background: #2b3a45;
+  background: var(--scroll-thumb, #2b3a45);
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: content-box;

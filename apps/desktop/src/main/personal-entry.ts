@@ -14,8 +14,10 @@ const locale = "pt-BR";
 app.commandLine.appendSwitch("lang", locale);
 app.on("session-created", session => session.setUserAgent(session.getUserAgent(), locale));
 if (process.platform==="linux") {app.commandLine.appendSwitch("class","BiraWorkspace");app.setDesktopName("biraworkspace.desktop");}
-app.setPath("userData", !app.isPackaged && process.env["BIRA_TEST_PROFILE"]
-  ? path.resolve(process.env["BIRA_TEST_PROFILE"])
+const testProfile = process.env["BIRA_TEST_PROFILE"];
+const isolatedTest = Boolean(testProfile && (!app.isPackaged || process.env["BIRA_TEST_HIDDEN"] === "1"));
+app.setPath("userData", isolatedTest && testProfile
+  ? path.resolve(testProfile)
   : path.join(app.getPath("appData"), app.isPackaged ? "BiraWorkspace" : "BiraWorkspace Dev"));
 if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? WINDOWS_APP_ID : `${WINDOWS_APP_ID}.dev`);
 // Antes de qualquer lock no perfil: traz as sessões do ADR Workspace instalado na mesma conta.
@@ -87,7 +89,7 @@ app.whenReady().then(() => {
     return;
   }
   void cleanVoiceTemp().catch(()=>console.warn("Limpeza de áudio temporário indisponível"));
-  try { registerStartMenuShortcut(); } catch (error) { console.warn("Atalho do menu Iniciar", error); }
+  try { if (!isolatedTest) registerStartMenuShortcut(); } catch (error) { console.warn("Atalho do menu Iniciar", error); }
   Menu.setApplicationMenu(null);
   createWorkspaceWindow({
     personal: true,

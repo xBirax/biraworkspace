@@ -377,6 +377,23 @@ export function duplicateServiceInWorkspace(
         });
   const duplicated = next.services.at(-1);
   if (!duplicated) throw new Error("falha ao duplicar serviço");
+  if (source.customSite) {
+    const clonedSite = {
+      ...duplicated,
+      customSite: true,
+      startUrl: source.startUrl,
+      pinned: source.pinned,
+      keepAwake: source.keepAwake,
+      hibernateAfterMinutes: source.hibernateAfterMinutes,
+    };
+    return {
+      state: parseAppState({
+        ...next,
+        services: next.services.map(service => service.id === duplicated.id ? clonedSite : service),
+      }),
+      duplicatedId: duplicated.id,
+    };
+  }
   return { state: next, duplicatedId: duplicated.id };
 }
 
@@ -396,4 +413,42 @@ export function messengerStaysAwake(
   pressure: "normal" | "high" | "critical",
 ): boolean {
   return keepAwake && isMessengerKind(kind) && pressure !== "critical";
+}
+
+/** A standalone sidebar shortcut uses the workspace browser session, including its existing login. */
+export function addCustomSite(state: AppStateV1, rawName: string, rawAddress: string) {
+  const name = rawName.trim();
+  const address = rawAddress.trim();
+  if (!name || name.length > 80 || !address || address.length > 2048) {
+    throw new Error("Informe um nome e um endereço válidos.");
+  }
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(address);
+  const hostWithPort = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:[/?#]|$)/i.test(address);
+  let url: URL;
+  try {
+    url = new URL(hasScheme && !hostWithPort ? address : "https://" + address);
+  } catch {
+    throw new Error("Informe um endereço HTTP ou HTTPS válido.");
+  }
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("Use um endereço HTTP ou HTTPS sem credenciais.");
+  }
+  const existing = state.services.find(service =>
+    service.workspaceId === state.activeWorkspaceId && !service.deletedAt &&
+    service.customSite && service.startUrl === url.href
+  );
+  if (existing?.name === name && existing.pinned) return { id: existing.id, state };
+
+  const next = existing ? state : addServiceToWorkspace(state, "browser", name);
+  const site = existing ?? next.services.at(-1);
+  if (!site || site.kind !== "browser") throw new Error("Não foi possível criar o site.");
+  return {
+    id: site.id,
+    state: parseAppState({
+      ...next,
+      services: next.services.map(service => service.id === site.id
+        ? { ...service, name, startUrl: url.href, customSite: true, pinned: true }
+        : service),
+    }),
+  };
 }

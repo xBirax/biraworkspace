@@ -292,8 +292,10 @@
         if (!D.isIncomingRow(row)) continue;
         const box = D.primaryDataIdEl(row);
         if (!box?.isConnected) continue;
-        const {top,bottom} = box.getBoundingClientRect();
+        const {top,bottom,left} = box.getBoundingClientRect();
         if (bottom <= 0 || top >= innerHeight) continue;
+        const side = bubbleSide(row,box);
+        if (!side.incoming) continue;
         const text = D.bubbleText(row);
         const previous = seen.get(box);
         if (previous?.id === box.dataset.id && previous.text === text && previous.epoch === epoch &&
@@ -302,33 +304,86 @@
         const current = {id:box.dataset.id,text,epoch};
         seen.set(box,current);
         if (!text || text.length > 6000) continue;
-        let answer = cache.get(text);
-        if (!answer) {
-          answer = await ipcRenderer.invoke('bira:translate-text',text,'pt').catch(() => ({error:true}));
-          if (epoch !== version) break;
-          if (answer?.text) {
-            cache.set(text,answer);
-            if (cache.size>150) cache.delete(cache.keys().next().value);
-          }
-        }
-        if (!box.isConnected || box.dataset.id !== current.id || D.bubbleText(row) !== text || answer?.unchanged) continue;
+        // Traduzir é sempre um pedido do usuário. O que ele já pediu nesta página reaparece
+        // sozinho; o resto só ganha o botão, em tudo que tem palavras e não parece português.
+        const answer = cache.get(text);
+        if (answer?.unchanged || (!answer && !offersTranslation(text))) continue;
         const tag = document.createElement('div');
         current.tag = tag;
         tag.dataset.biraTranslation = '';
-        tag.style.cssText='margin:4px 8px;padding-inline-start:8px;border-inline-start:2px solid currentColor;font-size:13px;white-space:pre-wrap';
-        if (answer?.text) {
-          const label = document.createElement('strong');
-          label.textContent = 'Tradução';
-          tag.append(label,document.createElement('br'),document.createTextNode(answer.text));
-        } else {
-          const retry = document.createElement('button');
-          retry.textContent='Tradução indisponível · Tentar novamente';
-          retry.onclick = e => { e.stopPropagation(); seen.delete(box);tag.remove();schedule(); };
-          tag.append(retry);
-        }
+        // O contêiner pode ocupar a linha inteira: o recuo alinha o bloco com o texto do balão.
+        const inset = side.left === undefined ? 8 : Math.max(8,Math.round(side.left - left));
+        // A cor vem do texto do balão: fora dele o bloco herdaria uma cor que some no tema escuro.
+        const color = side.text ? window.getComputedStyle(side.text).color : '';
+        tag.style.cssText='margin:2px 8px 6px '+inset+'px;max-width:48ch;font-size:13px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere'+(color ? ';color:'+color : '');
+        if (answer) showAnswer(tag,answer);
+        else offerTranslation(tag,box,row,current);
         box.append(tag);
       }
     } finally { running=false;if(dirty){dirty=false;schedule();} }
+  }
+
+  // Precisa de duas palavras ou mais: "ok", "kkk" e afins ficam sem botão. Links, e-mails e
+  // menções não contam como palavras.
+  function offersTranslation(text) {
+    const plain = text.replace(/\S*(?::\/\/|@|www\.|\.com)\S*/gi,' ');
+    const words = plain.split(/\s+/).filter(token => /\p{L}/u.test(token));
+    if (words.length < 2 || D.looksPortuguese(text)) return false;
+    return !PORTUGUESE.test(plain.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,''));
+  }
+  // Palavras do dia a dia que existem em português e não em espanhol nem em inglês. Completam
+  // a lista do D.looksPortuguese, que deixava passar frases curtas como "quando ela saiu".
+  const PORTUGUESE = /\b(quando|ess[ae]s?|noss[ao]s?|ta|em|com|meu|minha|ou|nas?|aos?|foi|el[ae]s?|tudo|bem|bom|boa|hoje|amanha|ontem|depois|ainda|onde|quem|tbm|mais|mesmo|vai|pode|posso|tenho|tinha|estou)\b/;
+  // De que lado está o balão. O prefixo do data-id decide quando existe (true_ = enviada).
+  // Sem ele, vale a posição do TEXTO: o contêiner data-id pode ocupar a linha inteira e
+  // não distingue os lados, o que fazia mensagem enviada passar por recebida.
+  function bubbleSide(row, box) {
+    const id = box.dataset.id || '';
+    const text = row.querySelector('.copyable-text') || row.querySelector('span.selectable-text');
+    const rect = text?.getBoundingClientRect();
+    const left = rect?.width ? rect.left : undefined;
+    if (id.startsWith('true_')) return {incoming:false,left,text};
+    if (id.startsWith('false_')) return {incoming:true,left,text};
+    const main = D.main()?.getBoundingClientRect();
+    return {incoming:!!main && left !== undefined && rect.left - main.left < main.right - rect.right,left,text};
+  }
+  // O WhatsApp zera a aparência dos botões e eles não herdam a cor do texto: sem isto o
+  // botão fica escuro sobre o fundo escuro.
+  const BUTTON_STYLE='font:inherit;font-size:12px;color:inherit;background:transparent;border:1px solid currentColor;border-radius:999px;padding:1px 10px;cursor:pointer;opacity:.8';
+  function quote(tag, on) {
+    tag.style.borderInlineStart = on ? '2px solid currentColor' : '0';
+    tag.style.paddingInlineStart = on ? '8px' : '0';
+  }
+  function showAnswer(tag, answer) {
+    const label = document.createElement('strong');
+    label.textContent = 'Tradução';
+    quote(tag,true);
+    tag.replaceChildren(label,document.createElement('br'),document.createTextNode(answer.text));
+  }
+  function offerTranslation(tag, box, row, entry, label='Traduzir') {
+    const button = document.createElement('button');
+    button.type='button';button.textContent=label;button.style.cssText=BUTTON_STYLE;
+    button.onclick = event => {
+      event.stopPropagation();
+      if (event.isTrusted) void translateRow(tag,box,row,entry);
+    };
+    quote(tag,false);
+    tag.replaceChildren(button);
+  }
+  async function translateRow(tag, box, row, entry) {
+    const version = epoch;
+    tag.replaceChildren();tag.textContent='Traduzindo…';
+    const answer = await ipcRenderer.invoke('bira:translate-text',entry.text,'pt').catch(() => ({error:true}));
+    if (epoch !== version) return;
+    if (answer?.text) {
+      cache.set(entry.text,answer);
+      if (cache.size>150) cache.delete(cache.keys().next().value);
+    }
+    // A linha foi reciclada durante o pedido: o resultado fica guardado para quando ela voltar.
+    if (!tag.isConnected || box.dataset.id !== entry.id || D.bubbleText(row) !== entry.text) return;
+    if (answer?.unchanged) tag.textContent='Este texto já parece estar em português.';
+    else if (answer?.text) { showAnswer(tag,answer); tag.scrollIntoView({block:'nearest'}); }
+    else offerTranslation(tag,box,row,entry,'Tradução indisponível · Tentar novamente');
   }
 
   function offerOriginal(el, original, selection, captured) {

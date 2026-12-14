@@ -27,11 +27,30 @@
   if (audio.duration > 600) return { error: 'long' };
   const channels = Array.from({length: audio.numberOfChannels}, (_, i) => audio.getChannelData(i));
   const pcm = new Int16Array(audio.length);
-  for (let i = 0; i < pcm.length; i++) {
-    let sum = 0;
-    for (const channel of channels) sum += channel[i];
-    pcm[i] = Math.round(32767 * Math.max(-1, Math.min(1, sum / channels.length)));
+  const blockSize = 32768;
+  let nonzero = 0;
+  for (let start = 0; start < pcm.length; start += blockSize) {
+    if (start) {
+      if (window.scheduler?.yield) await window.scheduler.yield();
+      else await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    if (signal?.aborted || !bubble.isConnected || bubble.dataset.id !== id) return { error: 'gone' };
+    const end = Math.min(start + blockSize, pcm.length);
+    if (channels.length === 1) {
+      const mono = channels[0];
+      for (let i = start; i < end; i++) {
+        pcm[i] = Math.round(32767 * Math.max(-1, Math.min(1, mono[i])));
+        nonzero |= pcm[i];
+      }
+    } else {
+      for (let i = start; i < end; i++) {
+        let sum = 0;
+        for (const channel of channels) sum += channel[i];
+        pcm[i] = Math.round(32767 * Math.max(-1, Math.min(1, sum / channels.length)));
+        nonzero |= pcm[i];
+      }
+    }
   }
-  if (!bubble.isConnected || bubble.dataset.id !== id) return { error: 'gone' };
+  if (!nonzero) return { error: 'silent' };
   return { pcm: pcm.buffer, chatId:chat?.id?._serialized };
 })

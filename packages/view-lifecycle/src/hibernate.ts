@@ -24,19 +24,30 @@ export type HibernateCandidate = {
   active: boolean;
 };
 
+/** Pin de mídia sem som e fora da frente há tanto tempo deixa de segurar a aba. */
+export const MEDIA_PIN_QUIET_MS = 30 * 60_000;
+
 /**
  * Pin "manter sempre ativo". Em pressão, pin de mídia (YouTube/Spotify) só
  * vale com áudio — senão o teto 1 nunca chega. Pin de WhatsApp continua.
+ * Sem pressão, o pin de mídia existe para não derrubar a aba no meio do vídeo:
+ * parada há `MEDIA_PIN_QUIET_MS` (sem som e sem ninguém nela), ela era só um
+ * renderer de centenas de MB residente para sempre — o pin cede e valem as
+ * regras de ociosidade normais.
  */
 export function keepAwakeBlocksHibernation(opts: {
   keepAwake: boolean;
   pressure: MemoryPressure;
   audible: boolean;
   mediaService: boolean;
+  /** Mídia sem som e sem uso há `MEDIA_PIN_QUIET_MS` (ausente = não se sabe: o pin vale). */
+  mediaQuiet?: boolean;
 }): boolean {
   if (!opts.keepAwake) return false;
-  if (opts.pressure === "normal") return true;
-  if (opts.mediaService) return opts.audible;
+  if (opts.mediaService) {
+    if (opts.audible) return true;
+    return opts.pressure === "normal" && !opts.mediaQuiet;
+  }
   return true;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@adr/desktop",
-  "version": "0.2.0-local.4",
+  "version": "0.2.0-local.6",
   "private": true,
   "description": "BiraWorkspace — ambiente pessoal para Windows e Linux",
   "author": "BiraWorkspace <biraworkspace@users.noreply.github.com>",
@@ -119,7 +119,8 @@
     },
     "publish": [],
     "asarUnpack": [
-      "dist/main/calendar-worker.bundle.cjs"
+      "dist/main/calendar-worker.bundle.cjs",
+      "dist/preload/translate-worker.py"
     ]
   }
 }

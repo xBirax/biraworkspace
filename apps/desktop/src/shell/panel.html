@@ -304,6 +304,13 @@
         <div class="list service-list" id="installed"></div>
         <div class="section-heading catalog-heading"><div><h3>Adicionar serviço</h3><p class="meta">Escolha uma ferramenta para adicionar ao workspace.</p></div></div>
         <div class="grid3" id="catalog"></div>
+        <form id="custom-site-form" class="section-heading">
+          <div><h3>Site personalizado</h3>
+            <label>Nome <input name="siteName" required maxlength="80" placeholder="CRM ADR"></label>
+            <label>Endereço <input name="address" required maxlength="2048" placeholder="https://app.adragencia.com.br"></label>
+          </div>
+          <button class="btn primary" type="submit">Adicionar e fixar</button>
+        </form>
         <p class="msg" id="servicos-msg" role="status" aria-live="polite"></p>
       </section>
 
@@ -616,10 +623,10 @@
         </svg>
       </div>
       <div>
-        <div style="font-size: 16px; font-weight: 700; color: var(--fg2); margin-bottom: 6px">
+        <div style="font-size: var(--fs-xl); font-weight: 600; color: var(--fg2); margin-bottom: 6px">
           Nenhum serviço adicionado
         </div>
-        <div style="font-size: 13px; color: var(--muted); max-width: 320px">
+        <div style="font-size: var(--fs-md); color: var(--muted); max-width: 320px">
           Conecte WhatsApp, Gmail, Calendar e outros serviços para começar a trabalhar neste
           workspace.
         </div>
@@ -934,6 +941,18 @@
         }
       }
 
+      document.getElementById("custom-site-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const button = form.querySelector("button");
+        if (button.disabled) return;
+        button.disabled = true;
+        try {
+          await window.adrShell.addCustomSite(form.elements.siteName.value, form.elements.address.value);
+          form.reset(); msg("servicos-msg", "");
+        } catch (error) { msg("servicos-msg", error.message || "Confira o endereço do site.", "var(--danger)"); }
+        finally { button.disabled = false; }
+      });
       function renderCatalog() {
         const root = el("catalog");
         root.innerHTML = "";

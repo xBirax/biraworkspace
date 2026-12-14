@@ -1,5 +1,9 @@
+import { partitionFor, serviceForOrigin, notificationChat } from "./session-routing.js";
+import { createWhatsAppLoader, readActiveWhatsAppId } from "./whatsapp-runtime.js";
+import { SessionMedia } from "./session-media.js";
 import { LocalTranslation } from "./local-translation.js";
 import { closeLocalTranscription, localWhisper, transcribePcm } from "./local-transcription.js";
+import { VoiceTranscriptCache } from "./voice-transcript-cache.js";
 import { ADR_APP_URL, privacyMode, protectedNotifications, type PrivacyMode } from "./personal-policy.js";
 import {buildId} from "./build-id.js";
 import { identifyTaskbarWindow,launchTarget } from "./windows-taskbar.js";
@@ -65,6 +69,7 @@ import {
 import {
   SERVICE_CATALOG,
   addServiceToWorkspace,
+  addCustomSite,
   isMessengerKind,
   messengerStaysAwake as messengerKindStaysAwake,
   duplicateServiceInWorkspace,
@@ -150,7 +155,7 @@ import {
 import { configureSessionUserAgent, whatsappUserAgent } from "./whatsapp-user-agent.js";
 import { DownloadManager } from "./downloads.js";
 import { stateDiff } from "./state-diff.js";
-import { createPermissionHandler, originOf } from "./permission-handler.js";
+import { createPermissionHandler } from "./permission-handler.js";
 import { isMeetCallUrl, isMeetUrl, meetRoom, teamsInCall } from "./meet.js";
 import { createMeetIntegration } from "./meet-integration.js";
 import { calendarEventTemplateUrl, meetingFromChat } from "./schedule-meeting.js";
@@ -215,6 +220,8 @@ import {
 import { createTaskbarBadgePng, describeTaskbarBadge } from "./taskbar-badge.js";
 
 const WHATSAPP_URL = "https://web.whatsapp.com/";
+/** Áudio já no Whisper e até esta duração termina mesmo sem ninguém olhando, e fica no cache. */
+const VOICE_BACKGROUND_SECONDS = 90;
 const CRM_URL = ADR_APP_URL;
 /** O CRM não é ServiceInstance: esta é a chave dele em notifications.serviceEnabled. */
 const CRM_SURFACE_ID = "crm";
@@ -319,8 +326,8 @@ function showsAddressBar(kind: ServiceKind): boolean {
  * Faixa de abas só no Bira Browser: as abas são os serviços "browser" do
  * workspace. Instagram e Google fora do site têm barra, mas não são abas.
  */
-function hasTabStrip(kind: ServiceKind): boolean {
-  return kind === "browser";
+function hasTabStrip(kind: ServiceKind, customSite = false): boolean {
+  return kind === "browser" && !customSite;
 }
 
 function defaultNotifications(): NotificationSettings {
@@ -358,6 +365,18 @@ export function createWorkspaceWindow(opts: {
   callCrmJson: (workspaceId: string, apiPath: string, init?: RequestInit) => Promise<unknown>;
 }): void {
   const voiceJobs = new Map<string, AbortController>();
+  /** Segundos de áudio que o job em curso de cada serviço já entregou ao Whisper. */
+  const voiceAudioSeconds = new Map<string, number>();
+  const voiceTranscripts = new VoiceTranscriptCache();
+  /**
+   * O áudio em curso saiu da tela. Se é curto e já está no Whisper, termina e fica no cache:
+   * cancelar mataria o motor e jogaria o trabalho fora. Download em andamento ou áudio longo
+   * é cancelado para não segurar a fila da conversa seguinte.
+   */
+  const releaseVoiceJob = (serviceId: string): void => {
+    const seconds = voiceAudioSeconds.get(serviceId);
+    if (seconds === undefined || seconds > VOICE_BACKGROUND_SECONDS) voiceJobs.get(serviceId)?.abort();
+  };
   const privacyReady = new Set<number>();
   const privacyMuted = new Map<number, boolean>();
   const statePath = path.join(app.getPath("userData"), "state.v1.json");
@@ -573,9 +592,9 @@ export function createWorkspaceWindow(opts: {
     y: work.y + Math.round((work.height - restoredHeight) / 2),
     width: restoredWidth,
     height: restoredHeight,
-    title: opts.personal ? "BiraWorkspace" : "BiraWorkspace",
+    title: "BiraWorkspace",
     // Cor de antes da primeira pintura: fixa no escuro, o tema claro piscava.
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0D1526" : "#F4F6F8",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#121418" : "#F4F6F8",
     show: false,
     frame: false,
     // Abaixo disso a barra do Browser e a lateral se sobrepunham à página.
@@ -608,7 +627,10 @@ export function createWorkspaceWindow(opts: {
     view.setBounds(bounds);
     const meta = opts.viewMeta.get(view.webContents);
     const mode = meta?.serviceId ? modeFor(meta.serviceId) : "normal";
-    if (meta?.serviceId && (!bounds.width || !bounds.height || mode==="presentation" || (isWhatsAppLocked(meta.serviceId) && !whatsappUnlocked.has(meta.serviceId)))) voiceJobs.get(meta.serviceId)?.abort();
+    if (meta?.serviceId) {
+      if (mode==="presentation" || (isWhatsAppLocked(meta.serviceId) && !whatsappUnlocked.has(meta.serviceId))) voiceJobs.get(meta.serviceId)?.abort();
+      else if (!bounds.width || !bounds.height) releaseVoiceJob(meta.serviceId);
+    }
     const covered = opts.personal && meta?.kind === "whatsapp" && (mode === "presentation" || (mode === "discreet" && !privacyReady.has(view.webContents.id)));
     if (opts.personal && meta?.kind === "whatsapp") {
       const contents = view.webContents;
@@ -639,7 +661,7 @@ export function createWorkspaceWindow(opts: {
     },
   });
   // Mesma cor do body do shell (--bg), que hoje cobre a janela inteira.
-  const themeBackground = (): string => (nativeTheme.shouldUseDarkColors ? "#0D1526" : "#F4F6F8");
+  const themeBackground = (): string => (nativeTheme.shouldUseDarkColors ? "#121418" : "#F4F6F8");
   shellView.setBackgroundColor(themeBackground());
   opts.viewMeta.set(shellView.webContents, { kind: "shell", workspaceId });
   shellView.webContents.loadFile(path.join(opts.dirname, "../shell/index.html"));
@@ -676,69 +698,227 @@ export function createWorkspaceWindow(opts: {
     return view;
   };
 
+  /** Quem tem renderer vivo: a view some (null) quando o app a libera sob demanda. */
+  const liveView = (view: WebContentsView | null): WebContentsView | null => {
+    // View destruída fica sem webContents (undefined), não só com isDestroyed().
+    const contents = view?.webContents as WebContents | undefined;
+    return view && contents && !contents.isDestroyed() ? view : null;
+  };
+  const panelSurface = (): boolean =>
+    activeSurface === "settings" || activeSurface === "notifications" || activeSurface === "empty";
+
   // Overlay transparente: command palette, slide-over de notificações e toast.
   // Fica 0x0 quando nada está visível para não roubar cliques dos serviços.
-  const overlay = new WebContentsView({
-    webPreferences: {
-      preload: path.join(opts.dirname, "../shell/shell-preload.cjs"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-      transparent: true,
-    },
-  });
-  overlay.setBackgroundColor("#00000000");
-  opts.viewMeta.set(overlay.webContents, { kind: "shell", workspaceId });
-  overlay.webContents.loadFile(path.join(opts.dirname, "../shell/overlay.html"));
-
-  const panel = new WebContentsView({
-    webPreferences: {
-      preload: path.join(opts.dirname, "../shell/shell-preload.cjs"),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-    },
-  });
-  panel.setBackgroundColor(themeBackground());
-  opts.viewMeta.set(panel.webContents, { kind: "panel", workspaceId });
-  // Configurações carregam na primeira abertura: antes eram um renderer residente
-  // desde o boot, recebendo cada broadcast escondido. Ao carregar, a página pede
-  // o estado (com a aba do painel); só a sub-aba pedida antes disso espera aqui.
-  let panelLoaded = false;
-  let pendingPanelTab: string | undefined;
-  panel.webContents.on("did-finish-load", () => {
-    if (pendingPanelTab) panel.webContents.send("shell:panel-tab", pendingPanelTab);
-    pendingPanelTab = undefined;
-  });
-  const ensurePanel = (): void => {
-    if (panelLoaded) return;
-    panelLoaded = true;
-    void panel.webContents.loadFile(path.join(opts.dirname, "../shell/panel.html")).catch(() => {
-      panelLoaded = false;
-    });
+  // Sob demanda: a página só carrega no primeiro uso e o renderer é liberado
+  // depois de OVERLAY_IDLE_MS sem nada visível nele (ver releaseOverlay).
+  // Três minutos: avisos chegam em rajadas, e recriar o renderer a cada um
+  // custaria mais CPU do que a memória devolvida.
+  const OVERLAY_IDLE_MS = 3 * 60_000;
+  let overlay: WebContentsView | null = null;
+  let overlayReady = false;
+  /** Mensagens para a página enquanto ela ainda carrega; saem no did-finish-load. */
+  let overlayQueue: Array<{ channel: string; args: unknown[] }> = [];
+  let overlayIdleTimer: NodeJS.Timeout | undefined;
+  let overlayLastUsed = 0;
+  let overlayWasInUse = false;
+  const liveOverlay = (): WebContentsView | null => liveView(overlay);
+  const loadOverlayPage = (view: WebContentsView): void => {
+    void view.webContents.loadFile(path.join(opts.dirname, "../shell/overlay.html")).catch(() => undefined);
   };
-  // Lateral, barra de título e overlay sem render-process-gone ficavam mortas: a
-  // janela sem moldura perdia os botões de janela e a navegação. Recarrega.
-  for (const [view, file] of [
-    [shellView, "index.html"],
-    [overlay, "overlay.html"],
-    [panel, "panel.html"],
-  ] as const) {
+  /** Algo visível (ou prestes a ficar) na overlay: enquanto for verdade, ela não é liberada. */
+  const overlayInUse = (): boolean =>
+    paletteOpen || notifPanelOpen || toastVisible || privacyPanelOpen || privacyCovered();
+  const overlayIdleCheck = (): void => {
+    overlayIdleTimer = undefined;
+    if (!overlay || win.isDestroyed()) return;
+    const remaining = overlayLastUsed + OVERLAY_IDLE_MS - Date.now();
+    if (overlayInUse() || overlayQueue.length || remaining > 0) {
+      overlayIdleTimer = setTimeout(overlayIdleCheck, overlayInUse() ? OVERLAY_IDLE_MS : Math.max(remaining, 1000));
+      return;
+    }
+    releaseOverlay();
+  };
+  function releaseOverlay(): void {
+    clearTimeout(overlayIdleTimer);
+    overlayIdleTimer = undefined;
+    const view = overlay;
+    overlay = null;
+    overlayReady = false;
+    overlayQueue = [];
+    if (!view) return;
+    if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    if (liveView(view)) closeView(view);
+  }
+  const ensureOverlay = (): WebContentsView => {
+    const live = liveOverlay();
+    if (live) return live;
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: path.join(opts.dirname, "../shell/shell-preload.cjs"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        transparent: true,
+      },
+    });
+    view.setBackgroundColor("#00000000");
+    opts.viewMeta.set(view.webContents, { kind: "shell", workspaceId });
+    view.webContents.on("will-navigate", (event) => event.preventDefault());
+    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    view.webContents.on("did-finish-load", () => {
+      if (overlay !== view || view.webContents.isDestroyed()) return;
+      overlayReady = true;
+      // Diffs de estado enviados durante a carga se perderam: manda o estado
+      // completo antes das ações (a página mescla), e só então a fila.
+      if (paletteOpen || notifPanelOpen || privacyPanelOpen) view.webContents.focus();
+      view.webContents.send("shell:state", shellStatePayload());
+      const queue = overlayQueue;
+      overlayQueue = [];
+      for (const item of queue) view.webContents.send(item.channel, ...item.args);
+    });
+    // Overlay sem render-process-gone ficava morta. Em uso, recarrega e reabre o
+    // que estava aberto; sem uso, só a libera (a próxima vez recria).
     view.webContents.on("render-process-gone", (_event, details) => {
-      if (details.reason === "clean-exit" || win.isDestroyed()) return;
-      pushLog("error", "shell render-process-gone", { file, reason: details.reason });
-      if (view === panel) {
-        panelLoaded = false;
-        if (activeSurface === "settings" || activeSurface === "notifications" || activeSurface === "empty") {
-          ensurePanel();
-        }
+      if (overlay !== view || details.reason === "clean-exit" || win.isDestroyed()) return;
+      pushLog("error", "shell render-process-gone", { file: "overlay.html", reason: details.reason });
+      overlayReady = false;
+      overlayQueue = [];
+      if (!overlayInUse()) {
+        releaseOverlay();
         return;
       }
-      void view.webContents.loadFile(path.join(opts.dirname, "../shell", file)).catch(() => undefined);
+      if (paletteOpen) overlayQueue.push({ channel: "shell:palette", args: [] });
+      if (notifPanelOpen) overlayQueue.push({ channel: "shell:notif-panel", args: [true] });
+      loadOverlayPage(view);
     });
+    attachKeys(view.webContents);
+    overlay = view;
+    overlayReady = false;
+    overlayQueue = [];
+    overlayLastUsed = Date.now();
+    place(view, HIDDEN);
+    // Nasce no topo da pilha — por cima dos serviços, como a overlay de antes; o
+    // prompt de PIN, se aberto, volta a ficar acima dela.
+    win.contentView.addChildView(view);
+    if (promptResolve) win.contentView.addChildView(promptOverlay);
+    loadOverlayPage(view);
+    clearTimeout(overlayIdleTimer);
+    overlayIdleTimer = setTimeout(overlayIdleCheck, OVERLAY_IDLE_MS);
+    return view;
+  };
+  /** Manda para a página; se ela ainda carrega, enfileira (entrega no did-finish-load). */
+  const sendOverlay = (channel: string, ...args: unknown[]): void => {
+    const view = ensureOverlay();
+    overlayLastUsed = Date.now();
+    if (overlayReady) view.webContents.send(channel, ...args);
+    else overlayQueue.push({ channel, args });
+  };
+
+  // Configurações carregam na abertura e são liberadas PANEL_RELEASE_MS depois
+  // de a tela sair da frente: antes eram um renderer residente desde o boot (e,
+  // depois, desde a primeira abertura). Ao carregar, a página pede o estado (com
+  // a aba do painel); só a sub-aba pedida antes disso espera aqui.
+  const PANEL_RELEASE_MS = 20_000;
+  let panel: WebContentsView | null = null;
+  let panelReady = false;
+  let pendingPanelTab: string | undefined;
+  let panelReleaseTimer: NodeJS.Timeout | undefined;
+  /** Chamadas do painel ainda em andamento (otimizador, backup com diálogo…). */
+  let panelBusy = 0;
+  const livePanel = (): WebContentsView | null => liveView(panel);
+  const loadPanelPage = (view: WebContentsView): void => {
+    void view.webContents.loadFile(path.join(opts.dirname, "../shell/panel.html")).catch(() => {
+      // Falhou: libera, e o próximo layout recria em vez de ficar numa view vazia.
+      if (panel === view) releasePanel();
+    });
+  };
+  function releasePanel(): void {
+    clearTimeout(panelReleaseTimer);
+    panelReleaseTimer = undefined;
+    const view = panel;
+    panel = null;
+    panelReady = false;
+    pendingPanelTab = undefined;
+    if (!view) return;
+    if (!win.isDestroyed()) win.contentView.removeChildView(view);
+    if (liveView(view)) closeView(view);
   }
+  const schedulePanelRelease = (): void => {
+    if (panelReleaseTimer || !panel) return;
+    panelReleaseTimer = setTimeout(() => {
+      panelReleaseTimer = undefined;
+      const view = livePanel();
+      if (!view || win.isDestroyed() || panelSurface()) return;
+      // Operação iniciada pelo painel ainda rodando, ou DevTools aberto: espera.
+      if (panelBusy > 0 || view.webContents.isDevToolsOpened()) {
+        schedulePanelRelease();
+        return;
+      }
+      releasePanel();
+    }, PANEL_RELEASE_MS);
+  };
+  const ensurePanel = (): WebContentsView => {
+    clearTimeout(panelReleaseTimer);
+    panelReleaseTimer = undefined;
+    const live = livePanel();
+    if (live) return live;
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: path.join(opts.dirname, "../shell/shell-preload.cjs"),
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+    view.setBackgroundColor(themeBackground());
+    opts.viewMeta.set(view.webContents, { kind: "panel", workspaceId });
+    view.webContents.on("will-navigate", (event) => event.preventDefault());
+    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    view.webContents.on("did-start-loading", () => {
+      if (panel === view) panelReady = false;
+    });
+    view.webContents.on("did-finish-load", () => {
+      if (panel !== view || view.webContents.isDestroyed()) return;
+      panelReady = true;
+      // Diffs durante a carga não chegam (ver broadcastState): estado completo agora.
+      view.webContents.send("shell:state", shellStatePayload());
+      if (pendingPanelTab) view.webContents.send("shell:panel-tab", pendingPanelTab);
+      pendingPanelTab = undefined;
+    });
+    // Sem render-process-gone a tela ficava morta. Na frente, recarrega a mesma
+    // view; atrás, só libera (abrir de novo recria).
+    view.webContents.on("render-process-gone", (_event, details) => {
+      if (panel !== view || details.reason === "clean-exit" || win.isDestroyed()) return;
+      pushLog("error", "shell render-process-gone", { file: "panel.html", reason: details.reason });
+      panelReady = false;
+      if (panelSurface()) loadPanelPage(view);
+      else releasePanel();
+    });
+    attachKeys(view.webContents);
+    panel = view;
+    panelReady = false;
+    // Nasce no topo da pilha; o layout devolve overlay e prompt ao topo no fim.
+    win.contentView.addChildView(view);
+    loadPanelPage(view);
+    return view;
+  };
+  /** Sub-aba das Configurações: espera a página carregar (ou o painel existir). */
+  const sendPanelTab = (tab: string): void => {
+    const view = livePanel();
+    if (!view || !panelReady) pendingPanelTab = tab;
+    else view.webContents.send("shell:panel-tab", tab);
+  };
+  // Lateral e barra de título sem render-process-gone ficavam mortas: a janela
+  // sem moldura perdia os botões de janela e a navegação. Recarrega.
+  shellView.webContents.on("render-process-gone", (_event, details) => {
+    if (details.reason === "clean-exit" || win.isDestroyed()) return;
+    pushLog("error", "shell render-process-gone", { file: "index.html", reason: details.reason });
+    void shellView.webContents
+      .loadFile(path.join(opts.dirname, "../shell", "index.html"))
+      .catch(() => undefined);
+  });
 
   let browserToolbar: WebContentsView | null = null;
   /**
@@ -750,8 +930,8 @@ export function createWorkspaceWindow(opts: {
     if (win.isDestroyed()) return;
     win.setBackgroundColor(themeBackground());
     shellView.setBackgroundColor(themeBackground());
-    panel.setBackgroundColor(themeBackground());
-    browserToolbar?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0a0f1e" : "#ffffff");
+    livePanel()?.setBackgroundColor(themeBackground());
+    browserToolbar?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0c0d10" : "#ffffff");
   };
   nativeTheme.on("updated", syncThemeBackgrounds);
   win.on("closed", () => nativeTheme.off("updated", syncThemeBackgrounds));
@@ -769,7 +949,7 @@ export function createWorkspaceWindow(opts: {
     });
     browserToolbar = view;
     browserToolbarLoaded = true;
-    view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0a0f1e" : "#ffffff");
+    view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0c0d10" : "#ffffff");
     opts.viewMeta.set(view.webContents, { kind: "shell", workspaceId });
     view.webContents.on("will-navigate", (event) => event.preventDefault());
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -866,10 +1046,9 @@ export function createWorkspaceWindow(opts: {
   // WhatsApp ou um .html do Explorer solto na barra lateral levava a view para
   // a página de fora — com o preload do shell e o IPC privilegiado junto.
   const shellDir = path.join(opts.dirname, "../shell");
-  for (const view of [shellView, overlay, panel]) {
-    view.webContents.on("will-navigate", (event) => event.preventDefault());
-    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  }
+  // (overlay e Configurações recebem a mesma trava ao serem criadas.)
+  shellView.webContents.on("will-navigate", (event) => event.preventDefault());
+  shellView.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   /** Quem chamou é o frame principal de uma página nossa (ver isShellPageUrl). */
   const fromShellPage = (event: Electron.IpcMainInvokeEvent): boolean => {
     const frame = event.senderFrame;
@@ -987,8 +1166,8 @@ export function createWorkspaceWindow(opts: {
     const dark = nativeTheme.shouldUseDarkColors;
     const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"/><title>ADR CRM</title>
 <style>
-:root{color-scheme:${dark ? "dark" : "light"};--bg:${dark ? "#0d1526" : "#f4f6f8"};--card:${dark ? "#18263e" : "#ffffff"};--fg:${dark ? "#f8fafc" : "#26292c"};--muted:${dark ? "#9ca6af" : "#637282"};--line:${dark ? "rgba(255,255,255,.12)" : "rgba(15,23,42,.12)"}}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--fg);font:14px/1.5 Ubuntu,Cantarell,Noto Sans,system-ui,sans-serif}
+:root{color-scheme:${dark ? "dark" : "light"};--bg:${dark ? "#121418" : "#f4f6f8"};--card:${dark ? "#1d2026" : "#ffffff"};--fg:${dark ? "#f8fafc" : "#26292c"};--muted:${dark ? "#9ca6af" : "#637282"};--line:${dark ? "rgba(255,255,255,.12)" : "rgba(15,23,42,.12)"}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--fg);font:14px/1.5 'Segoe UI Variable Text','Segoe UI',Ubuntu,Cantarell,Noto Sans,system-ui,sans-serif}
 .card{width:min(460px,100%);padding:30px;border:1px solid var(--line);border-radius:16px;background:var(--card);box-shadow:0 24px 60px -35px #0008}
 .mark{display:grid;place-items:center;width:42px;height:42px;margin-bottom:18px;border-radius:11px;background:#10b98122;color:#059669;font-size:22px;font-weight:800}
 h1{margin:0 0 8px;font-size:20px;line-height:1.25}p{margin:0;color:var(--muted)}
@@ -1366,6 +1545,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     }
   };
 
+  const sessionMedia = new SessionMedia();
   const serviceViews = new Map<string, WebContentsView>();
   // URL de cada aba (hibernada inclusive). Para o disco só vai pelo
   // browserHistory, criptografado e sem página de login nem URL com token.
@@ -1402,13 +1582,25 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     for (const svc of appState.services) {
       if (svc.kind === "browser" && !svc.deletedAt) awaitingBrowserRestore.add(svc.id);
     }
+    // Chave do sistema que não volta (perfil copiado de outro PC, arquivo
+    // corrompido) não pode deixar as abas em branco para sempre: depois de
+    // RELEASE_AFTER_MS elas carregam a página padrão e a leitura do histórico
+    // continua tentando em segundo plano.
+    const RELEASE_AFTER_MS = 15_000;
+    let waited = 0;
+    const releaseWaitingTabs = (): void => {
+      if (!awaitingBrowserRestore.size) return;
+      awaitingBrowserRestore.clear();
+      layout();
+    };
     const retryRestore = (delay: number): void => {
       browserRestoreTimer = setTimeout(() => {
+        waited += delay;
         restoreBrowserTabs();
-        if (browserHistory.waitingForHistory) retryRestore(Math.min(delay * 2, 30_000));
+        if (!browserHistory.waitingForHistory) releaseWaitingTabs();
         else {
-          awaitingBrowserRestore.clear();
-          layout();
+          if (waited >= RELEASE_AFTER_MS) releaseWaitingTabs();
+          retryRestore(Math.min(delay * 2, 30_000));
         }
       }, delay);
     };
@@ -1740,7 +1932,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
    * usada. Declaração de função: o payload da lateral nasce antes desta linha.
    */
   function railBrowserTab(wsId: string): string | undefined {
-    const tabs = orderedServicesForWorkspace(appState, wsId).filter((s) => hasTabStrip(s.kind));
+    const tabs = orderedServicesForWorkspace(appState, wsId).filter((s) => hasTabStrip(s.kind, s.customSite));
     if (!tabs.length) return undefined;
     const active = wsId === workspaceId ? activeService() : undefined;
     if (active && tabs.some((tab) => tab.id === active.id)) return active.id;
@@ -1753,7 +1945,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const ordered = orderedServicesForWorkspace(appState, wsId);
     return collapseBrowserServices(
       ordered,
-      ordered.filter((s) => hasTabStrip(s.kind)).map((s) => s.id),
+      ordered.filter((s) => hasTabStrip(s.kind, s.customSite)).map((s) => s.id),
       railBrowserTab(wsId),
     );
   }
@@ -1761,7 +1953,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     return collapseRailBrowserTabs(
       railOrderForWorkspace(appState, wsId).filter((id) => !opts.personal || id !== "crm"),
       orderedServicesForWorkspace(appState, wsId)
-        .filter((s) => hasTabStrip(s.kind))
+        .filter((s) => hasTabStrip(s.kind, s.customSite))
         .map((s) => s.id),
       railBrowserTab(wsId),
     );
@@ -1769,9 +1961,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   /** "Bira Browser · 3 abas" no ícone que representa todas. */
   function railServiceName(service: ServiceInstance): string {
     if (opts.personal && service.kind === "whatsapp" && modeFor(service.id) === "presentation") return "WhatsApp protegido";
-    if (!hasTabStrip(service.kind)) return service.name;
+    if (!hasTabStrip(service.kind, service.customSite)) return service.name;
     const count = orderedServicesForWorkspace(appState, service.workspaceId).filter((s) =>
-      hasTabStrip(s.kind),
+      hasTabStrip(s.kind, s.customSite),
     ).length;
     return count > 1 ? `${service.name} · ${count} abas` : service.name;
   }
@@ -1923,9 +2115,13 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const { changed, snapshot } = stateDiff(lastBroadcast, payload);
     lastBroadcast = snapshot;
     if (!changed) return;
-    for (const view of [shellView, panel, overlay]) {
-      if (!view.webContents.isDestroyed()) view.webContents.send("shell:state", changed);
-    }
+    // Overlay e painel que ainda carregam (ou nem existem) pedem o estado
+    // completo ao carregar; diffs mandados antes disso se perderiam.
+    if (!shellView.webContents.isDestroyed()) shellView.webContents.send("shell:state", changed);
+    const panelView = livePanel();
+    if (panelView && panelReady) panelView.webContents.send("shell:state", changed);
+    const overlayView = liveOverlay();
+    if (overlayView && overlayReady) overlayView.webContents.send("shell:state", changed);
     // Aba criada, fechada, renomeada ou movida pela lateral: a faixa acompanha.
     pushBrowserTabs();
   };
@@ -1934,32 +2130,43 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   /** Área dos serviços no último layout: o toast fica nela, não sobre a lateral. */
   let lastMain = { x: 0, y: titlebarHeight(), width: 0, height: 0 };
   const layoutOverlay = (): void => {
+    if (win.isDestroyed()) return;
+    const inUse = overlayInUse();
+    // Nada visível e nada carregado: não cria a overlay só para escondê-la.
+    const view = inUse ? ensureOverlay() : liveOverlay();
+    if (!view) return;
+    // O prazo conta do último instante em uso (inclui a transição para "livre");
+    // layouts de resize/troca de aba sem uso não o adiam.
+    if (inUse || overlayWasInUse) overlayLastUsed = Date.now();
+    overlayWasInUse = inUse;
     const { width, height } = win.getContentBounds();
     if (paletteOpen || notifPanelOpen) {
-      place(overlay, { x: 0, y: titlebarHeight(), width, height: Math.max(height - titlebarHeight(), 0) });
+      place(view, { x: 0, y: titlebarHeight(), width, height: Math.max(height - titlebarHeight(), 0) });
     } else if (privacyPanelOpen || privacyCovered()) {
-      place(overlay, lastMain);
+      place(view, lastMain);
     } else if (toastVisible) {
       // Recortado no tamanho real do toast: a caixa fixa de 420×88 era uma view
       // transparente por cima do serviço, e todo clique naquele canto sumia.
       // No canto da área dos serviços: em x=0 cobria por 3 s os botões da
       // lateral (Configurações, recolher) e o clique só fechava o toast.
       const area = lastMain.width > 0 ? lastMain : { x: 0, y: 0, width, height };
-      place(overlay, {
+      place(view, {
         x: area.x,
         y: Math.max(area.y + area.height - toastSize.height, 0),
         width: Math.min(toastSize.width, area.width),
         height: Math.min(toastSize.height, area.height),
       });
     } else {
-      place(overlay, HIDDEN);
+      place(view, HIDDEN);
     }
-    if (paletteOpen || notifPanelOpen || toastVisible || privacyPanelOpen || privacyCovered()) win.contentView.addChildView(overlay);
+    if (inUse) win.contentView.addChildView(view);
   };
 
   const showToast = (message: string): void => {
-    overlay.webContents.send("shell:toast", message);
+    if (win.isDestroyed()) return;
     toastVisible = true;
+    // Overlay ainda inexistente/carregando: o toast espera na fila da página.
+    sendOverlay("shell:toast", message);
     layoutOverlay();
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -2159,7 +2366,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   /** Abas do Bira Browser deste workspace, na ordem da barra lateral. */
   function browserTabServices(): ServiceInstance[] {
-    return orderedServicesForWorkspace(appState, workspaceId).filter((s) => hasTabStrip(s.kind));
+    return orderedServicesForWorkspace(appState, workspaceId).filter((s) => hasTabStrip(s.kind, s.customSite));
   }
 
   /**
@@ -2170,7 +2377,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   function pushBrowserTabs(force = false): void {
     if (!browserToolbarLoaded || browserToolbar?.webContents.isDestroyed()) return;
     const active = activeService();
-    if (!active || !hasTabStrip(active.kind)) return;
+    if (!active || !hasTabStrip(active.kind, active.customSite)) return;
     const tabs: BrowserTabInfo[] = browserTabServices().map((svc) => {
       const contents = serviceViews.get(svc.id)?.webContents;
       const live = contents && !contents.isDestroyed() ? contents : undefined;
@@ -2213,12 +2420,14 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     browserToolbar?.webContents.send("browser:loading", view.webContents.isLoading());
   };
 
-  const configureSpellChecker = (ses: Electron.Session): void => {
+  const configureSpellChecker = (ses: Electron.Session, partition: string): void => {
     // No macOS o corretor é o do sistema e a lista de idiomas não se aplica.
     if (process.platform === "darwin" || spellcheckSessions.has(ses)) return;
     spellcheckSessions.add(ses);
     try {
-      const languages = pickSpellCheckerLanguages(ses.availableSpellCheckerLanguages);
+      const saved = appState.settings.spellcheckByPartition?.[partition];
+      const languages = saved?.filter(lang => ses.availableSpellCheckerLanguages.includes(lang)) ?? pickSpellCheckerLanguages(ses.availableSpellCheckerLanguages);
+      if (saved) ses.setSpellCheckerEnabled(languages.length > 0);
       if (languages.length) ses.setSpellCheckerLanguages(languages);
     } catch (error) {
       pushLog("error", "spellcheck", String(error));
@@ -2271,14 +2480,13 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     if (!contents || contents.isDestroyed()) return;
     // Reunião do Meet em segundo plano com todos calados não é "audível", e
     // estrangulada a câmera/apresentação engasgava para os outros.
-    contents.setBackgroundThrottling(
-      !active && !contents.isCurrentlyAudible() && !meet.inCall(contents),
-    );
+    const throttle = !active && !sessionMedia.protected(contents, meet.inCall(contents));
+    if (contents.backgroundThrottling !== throttle) contents.setBackgroundThrottling(throttle);
   };
 
-  const hideAllServiceViews = (keep?: WebContentsView): void => {
+  const hideInactiveViews = (active?: WebContentsView, mini?: WebContentsView): void => {
     for (const view of [...serviceViews.values(), ...crmViews.values()]) {
-      if (view === keep) continue;
+      if (view === active || view === mini) continue;
       place(view, HIDDEN);
       applyBackgroundThrottle(view, false);
     }
@@ -2313,7 +2521,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     // Only a fresh explicit destination may bypass encrypted tab restoration.
     if (awaitingBrowserRestore.has(serviceId) && !pending) return;
     needsInitialLoad.delete(serviceId);
-    view.webContents.setBackgroundThrottling(false);
+    applyBackgroundThrottle(view, true);
     const restoreUrl =
       pending ??
       (svc.kind === "browser"
@@ -2359,8 +2567,10 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       activeSurface === "notifications" ||
       activeSurface === "empty"
     ) {
-      if (hard) panel.webContents.reloadIgnoringCache();
-      else panel.webContents.reload();
+      const panelView = livePanel();
+      if (!panelView) layout();
+      else if (hard) panelView.webContents.reloadIgnoringCache();
+      else panelView.webContents.reload();
       return;
     }
     if (activeSurface.startsWith("service:")) {
@@ -2377,8 +2587,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       // Fora do site do serviço, recarregar significa voltar para o serviço.
       if (
         svc &&
-        svc.kind !== "browser" &&
-        (hard || serviceDriftedOffSite(svc.kind, view.webContents.getURL(), serviceHome(svc)))
+        !hasTabStrip(svc.kind, svc.customSite) &&
+        (hard || serviceDriftedOffSite(svc.kind, view.webContents.getURL(), serviceHome(svc), svc.customSite))
       ) {
         void view.webContents.loadURL(serviceHome(svc));
         return;
@@ -2429,8 +2639,16 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       main,
     );
     const miniView = mini ? serviceViews.get(mini.serviceId) : undefined;
-    hideAllServiceViews(miniView);
-    place(panel, HIDDEN);
+    const foreground = activeSurface === "crm" ? crmViews.get(workspaceId) : activeServiceView();
+    hideInactiveViews(foreground, miniView);
+    const hiddenPanel = livePanel();
+    if (hiddenPanel) place(hiddenPanel, HIDDEN);
+    // Saiu das Configurações: o renderer espera a carência (quem volta logo não
+    // paga a recarga) e é liberado. Dentro delas, o timer é cancelado.
+    if (panelSurface()) {
+      clearTimeout(panelReleaseTimer);
+      panelReleaseTimer = undefined;
+    } else schedulePanelRelease();
 
     if (activeSurface === "crm") {
       const view = ensureCrmView(workspaceId);
@@ -2455,16 +2673,16 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       const crmSurfaceKey = JSON.stringify(crmSurfaceLog);
       if (crmSurfaceKey !== lastCrmSurfaceLog) pushLog("info", "crm surface", crmSurfaceLog);
       lastCrmSurfaceLog = crmSurfaceKey;
-      view.webContents.setBackgroundThrottling(false);
+      applyBackgroundThrottle(view, true);
       kickResize(view.webContents);
     } else if (
       activeSurface === "settings" ||
       activeSurface === "notifications" ||
       activeSurface === "empty"
     ) {
-      ensurePanel();
-      place(panel, main);
-      panel.webContents.send("shell:panel", activeSurface);
+      const panelView = ensurePanel();
+      place(panelView, main);
+      panelView.webContents.send("shell:panel", activeSurface);
     } else if (activeSurface.startsWith("service:")) {
       const id = activeSurface.slice("service:".length);
       // Excluído nunca volta por aqui: o próximo resize recriava a view dele.
@@ -2482,7 +2700,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
         const toolbarPosition = appState.settings.browserToolbarPosition || "top";
         // A faixa de abas mora na mesma view da barra: a página da barra mostra
         // a faixa quando a view tem altura para ela (ver browser-toolbar.html).
-        const toolbarPx = BROWSER_TOOLBAR_PX + (hasTabStrip(svc.kind) ? BROWSER_TABSTRIP_PX : 0);
+        const toolbarPx = BROWSER_TOOLBAR_PX + (hasTabStrip(svc.kind, svc.customSite) ? BROWSER_TABSTRIP_PX : 0);
         if (toolbarPosition === "bottom") {
           place(toolbar, {
             x: main.x,
@@ -2513,7 +2731,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       } else {
         place(view, main);
       }
-      view.webContents.setBackgroundThrottling(false);
+      applyBackgroundThrottle(view, true);
       ensureServiceLoaded(id);
       kickResize(view.webContents);
       if (chrome) pushBrowserToolbarState();
@@ -2573,7 +2791,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
    * layout acabou de posicionar. Devolve os dois ao topo, na mesma ordem.
    */
   function raiseOverlays(): void {
-    if (paletteOpen || notifPanelOpen || toastVisible || privacyPanelOpen || privacyCovered()) win.contentView.addChildView(overlay);
+    const overlayView = liveOverlay();
+    if (overlayView && overlayInUse()) win.contentView.addChildView(overlayView);
     if (promptResolve) win.contentView.addChildView(promptOverlay);
   }
 
@@ -3443,7 +3662,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   /** Partição de um serviço — a mesma conta de createServiceView. */
   function servicePartition(svc: ServiceInstance): string {
-    return appState.profiles.find((p) => p.id === svc.profileId)?.partitionName || `persist:wa-${svc.id}`;
+    return partitionFor(appState, svc);
   }
 
   /**
@@ -3456,6 +3675,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
    */
   function serviceHome(svc: ServiceInstance): string {
     const current = appState.services.find((s) => s.id === svc.id) ?? svc;
+    if (current.customSite) return current.startUrl;
     return current.kind === "outlook" && outlookHomeFor(current.startUrl)
       ? current.startUrl
       : serviceUrl(current.kind);
@@ -3474,11 +3694,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   }
 
   function serviceOfOrigin(partition: string, origin: string): ServiceInstance | undefined {
-    const inSession = appState.services.filter((s) => !s.deletedAt && servicePartition(s) === partition);
-    return (
-      inSession.find((s) => originOf(serviceHome(s)) === originOf(origin)) ||
-      inSession.find((s) => s.kind === "browser")
-    );
+    return serviceForOrigin(appState, partition, origin, serviceHome);
   }
 
   // Function declaration (hasteada): a primeira view do CRM é criada bem antes
@@ -3540,7 +3756,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       askDestination: (contents) => opts.viewMeta.get(contents as WebContents)?.kind === "browser",
     });
     adBlocker.attach(ses);
-    configureSpellChecker(ses);
+    configureSpellChecker(ses, partitionName);
     // Separa "o cookie sumiu do disco" de "o cookie está lá e o Spotify recusa",
     // que é a dúvida quando a sessão não sobrevive ao fechamento. Só nome e
     // expiração — valor de cookie de login nunca entra no diagnóstico.
@@ -3666,6 +3882,12 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
         webSecurity: true,
       },
     });
+    if (opts.personal && ["whatsapp", "meet", "teams"].includes(svc.kind)) {
+      sessionMedia.observe(view.webContents, () => {
+        lastUsedAt.set(svc.id, Date.now());
+        applyBackgroundThrottle(view, activeSurface === `service:${svc.id}`);
+      });
+    }
     tabDiagnostics.watch(view.webContents, svc.kind);
     if (opts.personal && svc.kind === "whatsapp") {
       view.webContents.on("did-start-navigation", (_e, _url, inPlace, main) => {
@@ -3690,17 +3912,39 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     attachContextMenu(
       view.webContents,
       (url) => openExternalServiceUrl(url),
-      hasTabStrip(svc.kind)
+      hasTabStrip(svc.kind, svc.customSite)
         ? {
             openInNewTab: (url) => openUrlInBrowserTab(url, svc.id, true),
             print: () => printPage(view),
           }
         : undefined,
+      opts.personal && process.platform !== "darwin" ? () => {
+        const selected = ses.isSpellCheckerEnabled() ? ses.getSpellCheckerLanguages() : [];
+        const choices = [...new Set([...selected, "pt-BR", "en-US", "es", "es-ES"])]
+          .filter(language => ses.availableSpellCheckerLanguages.includes(language));
+        return choices.map(language => ({
+          label:language, type:"checkbox" as const, checked:selected.includes(language),
+          click:() => {
+            const languages = selected.includes(language) ? selected.filter(item => item !== language) : [...selected, language];
+            try {
+              const next = parseAppState({...appState, settings:{...appState.settings,
+                spellcheckByPartition:{...appState.settings.spellcheckByPartition,[partitionName]:languages}}});
+              saveAppStateAtomic(statePath,next);
+              appState=next;
+              if (languages.length) ses.setSpellCheckerLanguages(languages);
+              ses.setSpellCheckerEnabled(languages.length > 0);
+            } catch (error) {
+              pushLog("error", "spellcheck", String(error));
+              showToast("Não foi possível salvar os idiomas do corretor.");
+            }
+          },
+        }));
+      } : undefined,
     );
-    view.webContents.setBackgroundThrottling(true);
+    applyBackgroundThrottle(view, false);
     // Ctrl+roda do mouse: o mesmo zoom por site do Ctrl+= / Ctrl+-.
     view.webContents.on("zoom-changed", (_e, direction) => {
-      if (hasTabStrip(svc.kind)) stepPageZoom(view, direction === "in" ? 1 : -1);
+      if (hasTabStrip(svc.kind, svc.customSite)) stepPageZoom(view, direction === "in" ? 1 : -1);
     });
     view.webContents.on("did-navigate", (_e, url, httpStatus) => {
       if (httpStatus > 0 || !isCrmUrl(url)) failedAdrPages.delete(view.webContents);
@@ -3824,14 +4068,14 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     view.webContents.on("did-start-loading", () => {
       failedServiceIds.delete(svc.id);
       pushBrowserLoading(view);
-      if (hasTabStrip(svc.kind)) pushBrowserTabs();
+      if (hasTabStrip(svc.kind, svc.customSite)) pushBrowserTabs();
       if (loadingServiceIds.has(svc.id)) return;
       loadingServiceIds.add(svc.id);
       broadcastState();
     });
     view.webContents.on("did-stop-loading", () => {
       pushBrowserLoading(view);
-      if (hasTabStrip(svc.kind)) pushBrowserTabs();
+      if (hasTabStrip(svc.kind, svc.customSite)) pushBrowserTabs();
       if (!loadingServiceIds.delete(svc.id)) return;
       broadcastState();
     });
@@ -3839,7 +4083,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       const icon = pickFavicon(favicons);
       browserFavicons.set(svc.id, icon);
       if (activeServiceView() === view) browserToolbar?.webContents.send("browser:favicon", icon);
-      if (hasTabStrip(svc.kind)) pushBrowserTabs();
+      if (hasTabStrip(svc.kind, svc.customSite)) pushBrowserTabs();
     });
     view.webContents.on("found-in-page", (_e, result) => {
       if (findTargetId !== view.webContents.id) return;
@@ -3863,7 +4107,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       if (htmlFullscreenServiceId === svc.id) endPageFullscreen();
     });
     view.webContents.on("page-title-updated", (_e, title) => {
-      if (hasTabStrip(svc.kind)) {
+      if (hasTabStrip(svc.kind, svc.customSite)) {
         if (title) browserTitles.set(svc.id, title);
         pushBrowserTabs();
         // O título chega depois da navegação: completa a visita e a aba salva.
@@ -3956,7 +4200,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       // estrangulada até a próxima troca de aba, que é quando o usuário não está.
       applyBackgroundThrottle(view, activeSurface === `service:${svc.id}`);
       // Alto-falante na aba da faixa.
-      if (hasTabStrip(svc.kind)) pushBrowserTabs();
+      if (hasTabStrip(svc.kind, svc.customSite)) pushBrowserTabs();
     });
     if (svc.kind === "whatsapp" || viewKindAllowsComposerPreload(svc.kind)) view.webContents.on("console-message", ({ message }) => {
       const text = String(message || "");
@@ -3983,11 +4227,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
         text.startsWith("ADR_OPEN_WHATSAPP_CHAT:")
       ) {
         try {
-          const payload: unknown = JSON.parse(text.slice("ADR_OPEN_WHATSAPP_CHAT:".length));
-          if (!payload || typeof payload !== "object") return;
-          const chat = payload as { serviceId?: unknown; title?: unknown };
-          if (chat.serviceId !== svc.id || typeof chat.title !== "string" || chat.title.length > 512) return;
-          pendingNotificationChats.set(svc.id, chat.title);
+          const title = notificationChat(text.slice("ADR_OPEN_WHATSAPP_CHAT:".length), svc.id);
+          if (title === undefined) return;
+          pendingNotificationChats.set(svc.id, title);
           if (win.isMinimized()) win.restore();
           win.show();
           win.focus();
@@ -4180,10 +4422,11 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       reason: "idle" | "lru" | "optimizer" | "manual" | "removed";
       pressure?: MemoryPressure;
     },
-  ): void {
+  ): boolean {
     const view = serviceViews.get(id);
-    if (!view) return;
-    if (activeSurface === `service:${id}` && !nobodyWatching()) return;
+    if (!view || view.webContents.isDestroyed()) return false;
+    if (activeSurface === `service:${id}` && !nobodyWatching()) return false;
+    if (cause.reason !== "removed" && sessionMedia.protected(view.webContents, meet.inCall(view.webContents))) return false;
     rememberBrowserNavigation(id, view.webContents);
     // O porquê vai junto: só o id não distinguia ociosidade, LRU sob pressão ou
     // clique do usuário, e o diagnóstico do YouTube de 01/10 ficou sem resposta.
@@ -4209,6 +4452,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     forgetServiceView(id);
     closeConnectionsIfUnused(hibernatingSession);
     broadcastState();
+    return true;
   }
 
   /**
@@ -4255,7 +4499,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     activeServiceId: () => (activeSurface.startsWith("service:") ? activeSurface.slice("service:".length) : null),
     serviceBusy: async (id) => {
       const contents = serviceViews.get(id)?.webContents;
-      if (!contents) return true;
+      if (!contents || sessionMedia.protected(contents, meet.inCall(contents))) return true;
       // Login Google na aba, ou na janela da conta: hibernar fecharia no meio.
       if (isGoogleAccountsUrl(contents.getURL()) || googleAuth.isOpenFor(contents)) return true;
       if (appState.services.find((s) => s.id === id)?.kind === "teams") return teamsInCall(contents);
@@ -4373,7 +4617,6 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   if (browserToolbar) win.contentView.addChildView(browserToolbar);
   win.contentView.addChildView(shellView, 0);
-  win.contentView.addChildView(panel);
   // Minimizado, o Windows devolve content bounds 0×0 (medido: -32000,-32000,0×0)
   // e AINDA dispara `resize`: sem a guarda o layout inteiro roda com largura 0,
   // põe todas as views em 0×0 e as esconde, só para desfazer tudo no restore.
@@ -4389,9 +4632,12 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   const openPalette = (): void => {
     paletteOpen = true;
+    // Primeiro uso: layoutOverlay cria a overlay; o "abrir paleta" espera a página
+    // carregar (fila) em vez de falhar ou exigir um segundo atalho.
     layoutOverlay();
-    overlay.webContents.focus();
-    overlay.webContents.send("shell:palette");
+    const view = ensureOverlay();
+    view.webContents.focus();
+    sendOverlay("shell:palette");
   };
 
   /**
@@ -4411,7 +4657,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
         ? crmViews.get(workspaceId)?.webContents
         : activeSurface.startsWith("service:")
           ? activeServiceView()?.webContents
-          : panel.webContents;
+          : livePanel()?.webContents;
     return contents && !contents.isDestroyed() ? contents : undefined;
   }
 
@@ -4505,7 +4751,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     // Sem Alt: Ctrl+Alt é o AltGr do teclado ABNT2.
     if (input.key === "Tab" && !input.alt) {
       const svc = activeService();
-      if (!svc || !hasTabStrip(svc.kind)) return;
+      if (!svc || !hasTabStrip(svc.kind, svc.customSite)) return;
       event.preventDefault();
       cycleBrowserTab(input.shift ? -1 : 1);
       return;
@@ -4513,7 +4759,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     // Ctrl+PageDown/PageUp: o outro par de atalhos de aba do Chrome.
     if ((input.key === "PageDown" || input.key === "PageUp") && !input.alt && !input.shift) {
       const svc = activeService();
-      if (!svc || !hasTabStrip(svc.kind)) return;
+      if (!svc || !hasTabStrip(svc.kind, svc.customSite)) return;
       event.preventDefault();
       cycleBrowserTab(input.key === "PageDown" ? 1 : -1);
       return;
@@ -4522,7 +4768,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     // Fora do Browser segue para a paleta, como antes.
     if (input.shift && !input.alt && (input.key === "k" || input.key === "K")) {
       const svc = activeService();
-      if (svc && hasTabStrip(svc.kind)) {
+      if (svc && hasTabStrip(svc.kind, svc.customSite)) {
         event.preventDefault();
         duplicateBrowserTab(svc.id);
         return;
@@ -4556,7 +4802,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     // atalho do CRM; volta a 100% clicando no indicador da barra.
     if (!input.alt && (input.key === "=" || input.key === "+" || input.key === "-")) {
       const svc = activeService();
-      const view = svc && hasTabStrip(svc.kind) ? activeServiceView() : undefined;
+      const view = svc && hasTabStrip(svc.kind, svc.customSite) ? activeServiceView() : undefined;
       if (!view) return;
       event.preventDefault();
       stepPageZoom(view, input.key === "-" ? -1 : 1);
@@ -4569,7 +4815,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     }
     if (!input.shift && !input.alt && (input.key === "w" || input.key === "W")) {
       const svc = activeService();
-      if (!svc || !hasTabStrip(svc.kind)) return;
+      if (!svc || !hasTabStrip(svc.kind, svc.customSite)) return;
       event.preventDefault();
       closeBrowserTab(svc.id);
       return;
@@ -4722,14 +4968,14 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   }
   const raiseChrome = (): void => {
     if (browserToolbar) win.contentView.addChildView(browserToolbar);
-    win.contentView.addChildView(panel);
+    const panelView = livePanel();
+    if (panelView) win.contentView.addChildView(panelView);
     win.contentView.addChildView(shellView, 0);
-    win.contentView.addChildView(overlay);
+    const overlayView = liveOverlay();
+    if (overlayView) win.contentView.addChildView(overlayView);
     if (promptResolve) win.contentView.addChildView(promptOverlay);
   };
   attachKeys(shellView.webContents);
-  attachKeys(panel.webContents);
-  attachKeys(overlay.webContents);
 
   for (const view of crmViews.values()) attachKeys(view.webContents);
   for (const view of serviceViews.values()) attachKeys(view.webContents);
@@ -4764,11 +5010,28 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
         if (!allowed().some((view) => view.webContents === event.sender) || !fromShellPage(event)) {
           return { ok: false, message: "Origem não autorizada" };
         }
-        return fn(event, ...args);
+        const result = fn(event, ...args);
+        // Chamada do painel em andamento (otimizador, backup com diálogo…): a
+        // view não é liberada até ela responder.
+        if (event.sender !== livePanel()?.webContents) return result;
+        panelBusy += 1;
+        return Promise.resolve(result).finally(() => {
+          panelBusy -= 1;
+        });
       });
     };
-  const handleShell = guardedHandle(() => [shellView, panel, overlay]);
-  const handlePanel = guardedHandle(() => [panel]);
+  const handleShell = guardedHandle(() => {
+    const views: Array<{ webContents: WebContents }> = [shellView];
+    const panelView = livePanel();
+    const overlayView = liveOverlay();
+    if (panelView) views.push(panelView);
+    if (overlayView) views.push(overlayView);
+    return views;
+  });
+  const handlePanel = guardedHandle(() => {
+    const panelView = livePanel();
+    return panelView ? [panelView] : [];
+  });
   const handleToolbar = guardedHandle(() => browserToolbar ? [browserToolbar] : []);
   const handleMiniBar = guardedHandle(() => (miniBar ? [miniBar] : []));
   const handleHistory = guardedHandle(() =>
@@ -4815,7 +5078,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    openUrlInBrowserTab(url, active && hasTabStrip(active.kind) ? active.id : undefined, true);
+    openUrlInBrowserTab(url, active && hasTabStrip(active.kind, active.customSite) ? active.id : undefined, true);
     return { ok: true };
   });
   handleMiniBar("mini:action", (_event, action: unknown) => {
@@ -4871,8 +5134,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
           skipped++;
           continue;
         }
-        hibernateServiceView(id, { reason: "optimizer" });
-        hibernated++;
+        if (hibernateServiceView(id, { reason: "optimizer" })) hibernated++;
+        else skipped++;
       }
       return { hibernated, skipped };
     },
@@ -4886,8 +5149,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       broadcastState();
     },
     onProgress: (event) => {
-      if (!win.isDestroyed() && !panel.webContents.isDestroyed())
-        panel.webContents.send("shell:optimizer-progress", event);
+      // Painel liberado (ou ainda carregando): sem página para receber, descarta.
+      const panelView = livePanel();
+      if (!win.isDestroyed() && panelView) panelView.webContents.send("shell:optimizer-progress", event);
     },
   });
   handlePanel("shell:optimizer-analyze", () => optimizer.analyze());
@@ -4993,7 +5257,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   });
 
   handleShell("shell:toast-bounds", (event, width?: number, height?: number) => {
-    if (event.sender !== overlay.webContents) return { ok: false };
+    if (event.sender !== liveOverlay()?.webContents) return { ok: false };
     if (!width || !height) {
       toastVisible = false;
       clearTimeout(toastTimer);
@@ -5016,8 +5280,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     notifPanelOpen = !notifPanelOpen;
     if (notifPanelOpen) for (const item of notifFeed) item.read = true;
     layoutOverlay();
-    overlay.webContents.send("shell:notif-panel", notifPanelOpen);
-    if (notifPanelOpen) overlay.webContents.focus();
+    // Fechar com a overlay já liberada não a recria só para avisar.
+    if (notifPanelOpen || liveOverlay()) sendOverlay("shell:notif-panel", notifPanelOpen);
+    if (notifPanelOpen) ensureOverlay().webContents.focus();
     else focusActiveSurface();
     broadcastState();
     return { ok: true, open: notifPanelOpen };
@@ -5070,8 +5335,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       panelTab &&
       ["geral", "servicos", "tema", "perfil", "notif", "privacidade", "desempenho", "traducao"].includes(panelTab)
     ) {
-      if (panel.webContents.isLoadingMainFrame()) pendingPanelTab = panelTab;
-      else panel.webContents.send("shell:panel-tab", panelTab);
+      sendPanelTab(panelTab);
     }
     return { ok: true };
   });
@@ -5143,8 +5407,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   const removeServiceById = (serviceId: string, next?: string): void => {
     requireCurrentService(serviceId);
     voiceJobs.get(serviceId)?.abort();
+    voiceTranscripts.clearService(serviceId);
     const removed = appState.services.find((s) => s.id === serviceId && !s.deletedAt);
-    if (removed?.kind === "browser") {
+    if (removed && hasTabStrip(removed.kind, removed.customSite)) {
       const liveUrl = serviceViews.get(serviceId)?.webContents.getURL();
       closedBrowserTabs.push({
         serviceId,
@@ -5220,6 +5485,17 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     return created;
   };
 
+  handleShell("shell:add-custom-site", (_event, name: unknown, url: unknown) => {
+    if (typeof name !== "string" || typeof url !== "string") throw Error("Nome ou endereço inválido.");
+    const next = addCustomSite(appState, name, url);
+    if (next.state !== appState) {
+      saveAppStateAtomic(statePath, next.state);
+      appState = next.state;
+      syncServiceViews();
+    }
+    showSurface(`service:${next.id}`, true);
+    return {ok:true, id:next.id};
+  });
   handleShell(
     "shell:add-service",
     (_event, kind: ServiceKind, name?: string, newGoogleAccount?: boolean) => {
@@ -5244,7 +5520,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   /** Ctrl+Tab/Ctrl+Shift+Tab entre as abas do Bira Browser. */
   const cycleBrowserTab = (step: 1 | -1): void => {
     const active = activeService();
-    if (!active || !hasTabStrip(active.kind)) return;
+    if (!active || !hasTabStrip(active.kind, active.customSite)) return;
     const next = cycleTab(
       browserTabServices().map((s) => s.id),
       active.id,
@@ -5446,7 +5722,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       title: "Histórico — Bira Browser",
       show: false,
       autoHideMenuBar: true,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#0d1526" : "#f4f6f8",
+      backgroundColor: nativeTheme.shouldUseDarkColors ? "#121418" : "#f4f6f8",
       webPreferences: {
         preload: path.join(opts.dirname, "../shell/history-preload.cjs"),
         partition: "adr-history-ui",
@@ -5580,7 +5856,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   });
   handleShell("shell:privacy-panel", (_event, open: boolean) => {
     privacyPanelOpen = open === true; layout(); broadcastState();
-    if (privacyPanelOpen) overlay.webContents.focus();
+    if (privacyPanelOpen) ensureOverlay().webContents.focus();
     else focusActiveSurface();
     return { ok:true };
   });
@@ -5596,7 +5872,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const next = parseAppState({ ...appState, settings: { ...appState.settings,
       whatsappTranscription: { ...appState.settings.whatsappTranscription, [id]:enabled } } });
     saveAppStateAtomic(statePath, next); appState=next;
-    if (!enabled) voiceJobs.get(id)?.abort();
+    if (!enabled) { voiceJobs.get(id)?.abort(); voiceTranscripts.clearService(id); }
     serviceViews.get(id)?.webContents.send("bira:transcription-enabled", enabled);
     broadcastState();
     return { ok:true };
@@ -5612,7 +5888,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const id = voiceService(event);
     return !!id && appState.settings.whatsappTranscription?.[id] === true;
   });
-  let library: string | undefined, reader: string | undefined;
+  let reader: string | undefined;
+  const loadWhatsApp = createWhatsAppLoader(path.join(opts.dirname, "../preload/wppconnect-wa.js"));
   const translator = new LocalTranslation(path.join(opts.dirname, "../preload/translate-worker.py"));
   const translationFor = (id: string) => appState.settings.whatsappTranslation?.[id] || {incoming:false};
   function translationSummary(id: string) {
@@ -5651,19 +5928,13 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const id = voiceService(event);
     return id ? translationSummary(id) : {incoming:false,hasTranslatedChats:false};
   });
-  async function loadWhatsApp(frame: Electron.WebFrameMain) {
-    if (await frame.executeJavaScript("!!window.WPP?.chat?.downloadMedia")) return;
-    library ??= fs.readFileSync(path.join(opts.dirname, "../preload/wppconnect-wa.js"), "utf8");
-    await frame.executeJavaScript("window.WPPConfig={disableGoogleAnalytics:true,deviceName:false,sendStatusToDevice:false};\n" + library + "\n;void 0");
-  }
   async function activeChatLanguage(event: Electron.IpcMainInvokeEvent) {
     const id = voiceService(event), frame = event.senderFrame;
     const accessible = () => !event.sender.isDestroyed() && !!id && voiceService(event) === id &&
       activeSurface === "service:"+id && !(isWhatsAppLocked(id) && !whatsappUnlocked.has(id)) && modeFor(id) !== "presentation";
     if (!id || !frame || !accessible()) return null;
     try {
-      await loadWhatsApp(frame);
-      const jid = await frame.executeJavaScript("(async()=>{for(let i=0;i<60&&!window.WPP?.isReady;i++)await new Promise(r=>setTimeout(r,100));return (await WPP.chat.getActiveChat())?.id?._serialized || null})()");
+      const jid = await readActiveWhatsAppId(frame, loadWhatsApp);
       if (!accessible() || typeof jid !== "string" || !jid.includes("@") || jid.length>256) return null;
       const key = createHash("sha256").update(id+"\0"+jid).digest("hex");
       const options = translationFor(id);
@@ -5674,8 +5945,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const id=voiceService(event);
     if (!id || activeSurface!=="service:"+id || modeFor(id)==="presentation" || (isWhatsAppLocked(id) && !whatsappUnlocked.has(id))) return;
     showSurface("settings",true);
-    if (panel.webContents.isLoadingMainFrame()) pendingPanelTab="traducao";
-    else panel.webContents.send("shell:panel-tab","traducao");
+    sendPanelTab("traducao");
   });
   ipcMain.handle("bira:translation-chat", activeChatLanguage);
   ipcMain.handle("bira:open-google-contact", async (event, expected:unknown) => {
@@ -5717,16 +5987,33 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     }
     return translator.translate(text, target, () => target!=="pt" || (!event.sender.isDestroyed() && activeSurface==="service:"+id && translationFor(id).incoming && modeFor(id)!=="presentation"), target==="en" ? appState.settings.englishGlossary : undefined);
   });
-  ipcMain.handle("bira:transcribe-voice", async (event, key: unknown) => {
+  const voiceMessageKeys = new Map<string, string>();
+  ipcMain.handle("bira:cancel-transcription", (event, key: unknown) => {
+    const service = voiceService(event);
+    if (service && typeof key === "string" && voiceMessageKeys.get(service) === key) {
+      voiceJobs.get(service)?.abort("user");
+    }
+  });
+  ipcMain.handle("bira:release-transcription", (event, key: unknown) => {
+    const service = voiceService(event);
+    if (service && typeof key === "string" && voiceMessageKeys.get(service) === key) releaseVoiceJob(service);
+  });
+  ipcMain.handle("bira:transcribe-voice", async (event, key: unknown, manual?: unknown) => {
     const service = voiceService(event), frame = event.senderFrame;
     const available=()=>!!service && voiceService(event)===service && activeSurface==="service:"+service &&
       !(isWhatsAppLocked(service) && !whatsappUnlocked.has(service)) && modeFor(service)!=="presentation" && !!appState.settings.whatsappTranscription?.[service];
     if (!service || !frame || !available() ||
         typeof key !== "string" || key.length > 400 || !(/^(true|false)_[^\s]+$/.test(key) || /^[a-zA-Z0-9-]{8,128}$/.test(key))) return {error:"skip"};
+    const language = appState.settings.whatsappAudioLanguages?.[service] || "pt";
+    const cached = voiceTranscripts.get(service, language, key);
+    if (cached !== undefined) return {text:cached};
+    // Transcrever é sempre um pedido do usuário: sem o clique, a página só consulta o cache.
+    if (manual !== true) return {error:"manual"};
     if (!localWhisper()) return {error:"engine"};
     if (voiceJobs.has(service)) return {error:"busy"};
     const job = new AbortController();
     voiceJobs.set(service, job);
+    voiceMessageKeys.set(service, key);
     const timeout = setTimeout(() => job.abort(), 650000);
     const cancelEvent = JSON.stringify("bira-cancel-voice-" + randomUUID());
     const cancelled = new Promise<never>((_, reject) => job.signal.addEventListener("abort", () => {
@@ -5750,12 +6037,17 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       if (result?.error) return {error:result.error};
       if (!(result?.pcm instanceof ArrayBuffer) || result.pcm.byteLength > 19200000) return {error:"unavailable"};
       if (!available()) return {error:"gone"};
-      const text = await transcribePcm(Buffer.from(result.pcm), job.signal,appState.settings.whatsappAudioLanguages?.[service]||"pt");
+      voiceAudioSeconds.set(service, result.pcm.byteLength / 32000);
+      const text = await transcribePcm(Buffer.from(result.pcm), job.signal, language);
+      // O Whisper rodou e não achou fala: resposta definitiva, sem "tentar novamente".
+      if (!text) return {error:"empty"};
+      // O trabalho já foi feito: fica guardado mesmo que a conversa tenha mudado.
+      if (!job.signal.aborted) voiceTranscripts.set(service, language, key, text);
       if (!available() || job.signal.aborted || !result.chatId) return {error:"gone"};
       const sameMessage=await frame.executeJavaScript(`(async()=>!!document.querySelector('#main [data-id="'+CSS.escape(${JSON.stringify(key)})+'"]') && (await window.WPP.chat.getActiveChat())?.id?._serialized===${JSON.stringify(result.chatId)})()`);
       return sameMessage && available() && !job.signal.aborted ? {text} : {error:"gone"};
-    } catch { return {error:job.signal.aborted ? "gone" : "unavailable"}; }
-    finally { clearTimeout(timeout); voiceJobs.delete(service); }
+    } catch { return {error:job.signal.reason === "user" ? "cancelled" : job.signal.aborted ? "gone" : "unavailable"}; }
+    finally { clearTimeout(timeout); voiceMessageKeys.delete(service); voiceJobs.delete(service); voiceAudioSeconds.delete(service); }
   });
   win.once("closed", () => {
     for (const job of voiceJobs.values()) job.abort();
@@ -5764,6 +6056,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     for (const channel of ["bira:open-glossary", "bira:translation-settings", "bira:translation-chat", "bira:open-google-contact", "bira:set-chat-language", "bira:translate-text"]) ipcMain.removeHandler(channel);
     ipcMain.removeHandler("bira:transcribe-voice");
     ipcMain.removeHandler("bira:transcription-status");
+    ipcMain.removeHandler("bira:cancel-transcription");
+    ipcMain.removeHandler("bira:release-transcription");
   });
   handleShell("shell:privacy-options", (_event, id: string, value: unknown) => {
     requireCurrentService(id);
@@ -5809,7 +6103,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const view = serviceViews.get(id);
     const hibernated = !view;
     // Abas do Bira Browser que o ícone da lateral representa (0 fora do Browser).
-    const browserTabCount = hasTabStrip(service.kind) ? browserTabServices().length : 0;
+    const browserTabCount = hasTabStrip(service.kind, service.customSite) ? browserTabServices().length : 0;
     const menu = Menu.buildFromTemplate([
       { label: "Mover para workspace", submenu: listActiveWorkspaces(appState).filter(w => w.id !== service.workspaceId).map(w => ({ label: w.name, click: () => { moveService(id,w.id); } })), enabled: listActiveWorkspaces(appState).length > 1 },
       { type: "separator" },
@@ -6359,7 +6653,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     for (const [id, view] of serviceViews) {
       const svc = appState.services.find((s) => s.id === id);
       if (!svc || svc.deletedAt || !usesSharedGoogleSession(svc.kind)) continue;
-      if (profileId && svc.profileId !== profileId) continue;
+      if (servicePartition(svc) !== partitionName) continue;
       // Ainda sem carga inicial (talvez 0×0): a primeira exibição já carrega a
       // home com a sessão limpa. Carregar aqui duplicaria a carga.
       if (needsInitialLoad.has(id) || view.webContents.isDestroyed()) continue;
@@ -6371,7 +6665,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
           : svc.kind === "meet" && meet.inCall(view.webContents);
       if (svc.kind === "gmail") clearServiceUnread(id);
       if (keepsPage) continue;
-      void view.webContents.loadURL(serviceUrl(svc.kind));
+      void view.webContents.loadURL(serviceHome(svc));
     }
     pushLog("info", "google session cleared", partitionName);
     return { ok: true, partitionName };
@@ -6756,11 +7050,12 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
    * Declaração de função, não `const`: `layout` chama isto e nasce bem acima.
    */
   function serviceNeedsChrome(svc: ServiceInstance): boolean {
-    if (showsAddressBar(svc.kind)) return true;
+    if (!svc.customSite && showsAddressBar(svc.kind)) return true;
     return serviceDriftedOffSite(
       svc.kind,
       serviceViews.get(svc.id)?.webContents.getURL() || "",
-      serviceUrl(svc.kind),
+      svc.customSite ? svc.startUrl : serviceUrl(svc.kind),
+      svc.customSite,
     );
   }
 
@@ -6769,11 +7064,12 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
    * agora aparece em quase todo serviço, mas o atalho da página vem primeiro.
    */
   function serviceUsesBrowserShortcuts(svc: ServiceInstance): boolean {
-    if (hasBrowserChrome(svc.kind)) return true;
+    if (!svc.customSite && hasBrowserChrome(svc.kind)) return true;
     return serviceDriftedOffSite(
       svc.kind,
       serviceViews.get(svc.id)?.webContents.getURL() || "",
-      serviceUrl(svc.kind),
+      svc.customSite ? svc.startUrl : serviceUrl(svc.kind),
+      svc.customSite,
     );
   }
 
@@ -7619,9 +7915,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
 
   handleShell("shell:check-updates", async (event) => {
     if (
-      event.sender !== panel.webContents &&
+      event.sender !== livePanel()?.webContents &&
       event.sender !== shellView.webContents &&
-      event.sender !== overlay.webContents
+      event.sender !== liveOverlay()?.webContents
     ) {
       return { ...updateState, phase: "error", message: "Origem não autorizada" };
     }
@@ -7632,7 +7928,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   });
 
   handleShell("shell:install-update", async (event) => {
-    if (event.sender !== panel.webContents) {
+    if (event.sender !== livePanel()?.webContents) {
       return { ok: false, message: "Origem não autorizada" };
     }
     if (opts.personal) return { ok: false, message: "Atualizações automáticas desativadas." };
@@ -7694,6 +7990,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     clearInterval(privacyTimer);
     clearTimeout(browserRestoreTimer);
     clearTimeout(toastTimer);
+    clearTimeout(overlayIdleTimer);
+    clearTimeout(panelReleaseTimer);
     clearTimeout(adBlockToolbarTimer);
     clearTimeout(revealTimer);
     for (const timer of crmRetryTimers.values()) clearTimeout(timer);
