@@ -2558,9 +2558,13 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     } else {
       void view.webContents.loadURL(restoreUrl);
     }
-    // QR do WhatsApp e apps do Google às vezes precisam de um segundo layout depois da primeira pintura.
-    setTimeout(() => kickResize(view.webContents), 400);
-    setTimeout(() => kickResize(view.webContents), 1600);
+    // QR do WhatsApp e apps do Google às vezes precisam de um segundo layout
+    // depois da primeira pintura. Aba do navegador não: ela pinta na primeira, e
+    // o resize forçado só custaria dois timers e dois scripts por aba.
+    if (!hasTabStrip(svc.kind, svc.customSite)) {
+      setTimeout(() => kickResize(view.webContents), 400);
+      setTimeout(() => kickResize(view.webContents), 1600);
+    }
   };
 
   const reloadActiveSurface = (hard = false): void => {
