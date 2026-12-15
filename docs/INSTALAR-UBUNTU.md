@@ -1,4 +1,4 @@
-# BiraWorkspace 0.2.0-local.6 no Ubuntu
+# BiraWorkspace 0.2.0-local.8 no Ubuntu
 
 Use o Ubuntu 24.04 LTS x86_64 com GNOME. Antes de formatar, copie a pasta completa de entrega para um disco externo que você conservará. As chaves das sessões Windows pertencem ao sistema de origem: num Linux novo, o primeiro login exige autenticar os serviços e ler os QR codes do WhatsApp.
 
@@ -8,7 +8,7 @@ Abra um terminal na pasta que contém os pacotes e confira o manifesto. Para ins
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./BiraWorkspace-0.2.0-local.6-amd64.deb
+sudo apt install ./BiraWorkspace-0.2.0-local.8-amd64.deb
 ```
 
 ## Trazer as contas do ADR Workspace
@@ -23,7 +23,7 @@ Se preferir o AppImage, mantenha o ícone e o integrador ao lado do arquivo. O i
 
 ```sh
 sudo apt install libfuse2t64
-sudo sh integrar-appimage-ubuntu.sh ./BiraWorkspace-0.2.0-local.6-x86_64.AppImage
+sudo sh integrar-appimage-ubuntu.sh ./BiraWorkspace-0.2.0-local.8-x86_64.AppImage
 ```
 
 Os dois formatos usam o mesmo perfil BiraWorkspace do usuário. Escolha um para o uso cotidiano.
