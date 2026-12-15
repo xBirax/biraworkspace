@@ -199,6 +199,8 @@ export class BrowserHistoryStore {
   private loaded = false;
   // Changes made before the encrypted baseline becomes readable.
   private pendingWrite = false;
+  /** Memória diverge do disco: só grava com isto ligado. */
+  private dirty = false;
   private discardStoredEntries = false;
   private removedUrls = new Set<string>();
   private pendingTitles = new Map<string, string>();
@@ -274,6 +276,8 @@ export class BrowserHistoryStore {
     } catch {
       // Preserve malformed data before the first successful replacement.
       this.unreadableRaw = raw;
+      // O arquivo não pôde ser lido: o disco não corresponde à memória.
+      this.dirty = true;
     }
     this.finishLoad();
   }
@@ -290,9 +294,13 @@ export class BrowserHistoryStore {
   }
 
   private scheduleSave(): void {
+    this.dirty = true;
     if (!this.loaded) this.pendingWrite = true;
     if (!this.persistent()) return;
-    clearTimeout(this.saveTimer);
+    // Um temporizador por janela, não um por visita: reiniciar a cada chamada
+    // adiava a gravação indefinidamente em navegação contínua, que depois
+    // gravava tudo de uma vez.
+    if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => this.flush(), this.saveDelayMs);
     this.saveTimer.unref?.();
   }
@@ -303,6 +311,8 @@ export class BrowserHistoryStore {
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
     if (!this.loaded || !this.persistent()) return;
+    // Nada mudou desde a última gravação: cifrar e reescrever não muda o disco.
+    if (!this.dirty) return;
     try {
       const payload: HistoryPayload = { version: 1, entries: this.entries, tabs: this.tabsById };
       const ciphertext = this.storage.encryptString(JSON.stringify(payload)).toString("base64");
@@ -314,6 +324,7 @@ export class BrowserHistoryStore {
       const temporary = `${this.filePath}.${process.pid}.tmp`;
       writeDurableFile(temporary, JSON.stringify({ version: 1, ciphertext }));
       fs.renameSync(temporary, this.filePath);
+      this.dirty = false;
     } catch {
       // Histórico é conveniência: sem disco, segue em memória.
     }
@@ -364,6 +375,8 @@ export class BrowserHistoryStore {
       this.pendingTitles.clear();
     }
     this.entries = [];
+    // Limpar é ordem explícita: grava na hora, sem esperar a janela.
+    this.dirty = true;
     this.flush();
   }
 

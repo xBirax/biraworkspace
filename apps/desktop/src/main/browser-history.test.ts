@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BrowserHistoryStore,
   HISTORY_MAX_ENTRIES,
@@ -245,5 +245,77 @@ describe("BrowserHistoryStore", () => {
     const preserved = fs.readdirSync(path.dirname(file)).find(name => name.includes(".unreadable-"));
     expect(preserved).toBeTruthy();
     expect(fs.readFileSync(path.join(path.dirname(file), preserved!), "utf8")).toBe("lixo");
+  });
+
+  // Cifrar é o primeiro passo de toda gravação: contar chamadas conta gravações.
+  const countingStorage = () => {
+    const encryptString = vi.fn(storage().encryptString);
+    return { encryptString, storage: { ...storage(), encryptString } };
+  };
+
+  it("duas gravações seguidas sem mudança cifram uma vez só", () => {
+    const file = tempFile();
+    const counted = countingStorage();
+    const store = new BrowserHistoryStore(file, counted.storage, () => 1000);
+    store.visit("https://example.com/", "Exemplo");
+    store.flush();
+    store.flush();
+    expect(counted.encryptString).toHaveBeenCalledTimes(1);
+  });
+
+  it("dez visitas dentro da janela geram uma gravação só", async () => {
+    vi.useFakeTimers();
+    try {
+      const file = tempFile();
+      const counted = countingStorage();
+      const store = new BrowserHistoryStore(file, counted.storage, () => 1000, 3000);
+      for (let index = 0; index < 10; index += 1) {
+        store.visit(`https://example.com/${index}`, `Página ${index}`);
+      }
+      expect(counted.encryptString).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(counted.encryptString).toHaveBeenCalledTimes(1);
+      // Nada foi perdido: o arquivo tem todas as visitas.
+      expect(new BrowserHistoryStore(file, storage(), () => 2000).search("")).toHaveLength(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("visita no meio da janela não adia a gravação já marcada", async () => {
+    vi.useFakeTimers();
+    try {
+      const file = tempFile();
+      const counted = countingStorage();
+      const store = new BrowserHistoryStore(file, counted.storage, () => 1000, 3000);
+      store.visit("https://example.com/1", "Um");
+      await vi.advanceTimersByTimeAsync(2000);
+      // Reiniciar o temporizador aqui empurraria a gravação para t=5000.
+      store.visit("https://example.com/2", "Dois");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(counted.encryptString).toHaveBeenCalledTimes(1);
+      // Depois da gravação a janela recomeça: a visita seguinte entra na próxima.
+      store.visit("https://example.com/3", "Três");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(counted.encryptString).toHaveBeenCalledTimes(2);
+      expect(new BrowserHistoryStore(file, storage(), () => 2000).search("")).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("limpar grava na hora, sem esperar a janela", () => {
+    vi.useFakeTimers();
+    try {
+      const file = tempFile();
+      const store = new BrowserHistoryStore(file, storage(), () => 1000, 3000);
+      store.visit("https://example.com/", "Exemplo");
+      expect(fs.existsSync(file)).toBe(false);
+      store.clear();
+      expect(fs.existsSync(file)).toBe(true);
+      expect(new BrowserHistoryStore(file, storage(), () => 2000).search("")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
