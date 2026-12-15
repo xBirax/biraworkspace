@@ -138,13 +138,14 @@ export function attachContextMenu(
   contents: WebContents,
   openExternal: (url: string) => void,
   browser?: BrowserMenuActions,
+  spellMenu?: () => Electron.MenuItemConstructorOptions[],
 ): void {
   contents.on("context-menu", (_event, params) => {
     const history = contents.navigationHistory;
     const context = browser
       ? { canGoBack: history.canGoBack(), canGoForward: history.canGoForward() }
       : undefined;
-    const template = buildContextMenuSpec(params, context).map((item) => {
+    const template: Electron.MenuItemConstructorOptions[] = buildContextMenuSpec(params, context).map((item) => {
       if (item.kind === "separator") return { type: "separator" as const };
       if (item.kind === "role") return { role: item.role, label: item.label };
       if (item.kind === "info") return { label: item.label, enabled: false };
@@ -201,6 +202,7 @@ export function attachContextMenu(
         },
       };
     });
+    if (params.isEditable && spellMenu) template.push({label:"Idiomas do corretor deste perfil", submenu:spellMenu()});
     Menu.buildFromTemplate(template).popup();
   });
 }

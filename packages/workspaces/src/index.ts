@@ -73,7 +73,7 @@ export function reorderWorkspaces(state: AppStateV1, orderedIds: string[]): AppS
   return parseAppState({ ...state, workspaces: next });
 }
 
-/** Reorder services inside one workspace (rail drag-and-drop). */
+/** Move a service to the end of another workspace (rail drag-and-drop between workspaces). */
 export function moveServiceToWorkspace(state: AppStateV1, serviceId: string, targetId: string): AppStateV1 {
   const service = state.services.find(s => s.id === serviceId && !s.deletedAt);
   if (!service) throw new Error("serviço inexistente");
@@ -98,6 +98,7 @@ export function moveServiceToWorkspace(state: AppStateV1, serviceId: string, tar
   });
 }
 
+/** Reorder services inside one workspace (rail drag-and-drop). */
 export function reorderWorkspaceServices(
   state: AppStateV1,
   workspaceId: string,

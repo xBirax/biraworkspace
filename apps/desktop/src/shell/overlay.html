@@ -31,9 +31,9 @@
         width: min(480px, 90vw);
         background: var(--bar);
         border: 1px solid var(--line2);
-        border-radius: 14px;
+        border-radius: var(--r-lg);
         overflow: hidden;
-        box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.8);
+        box-shadow: var(--shadow-pop);
       }
       #palette input {
         width: 100%;
@@ -43,7 +43,7 @@
         background: transparent;
         color: var(--fg);
         padding: 16px 18px;
-        font-size: 14px;
+        font-size: var(--fs-lg);
         outline: none;
       }
       #palette-results {
@@ -61,9 +61,9 @@
         background: transparent;
         color: var(--fg);
         padding: 10px 12px;
-        border-radius: 8px;
+        border-radius: var(--r-md);
         cursor: pointer;
-        font-size: 13px;
+        font-size: var(--fs-md);
       }
       #palette-results .item:hover,
       #palette-results .item.active {
@@ -71,7 +71,7 @@
       }
       #palette-results .item small {
         color: var(--dim);
-        font-size: 11px;
+        font-size: var(--fs-xs);
       }
 
       /* Slide-over de notificações */
@@ -83,7 +83,7 @@
         width: 360px;
         background: var(--card);
         border-left: 1px solid var(--line2);
-        box-shadow: -24px 0 60px -20px rgba(0, 0, 0, 0.7);
+        box-shadow: var(--shadow-pop);
         z-index: 15;
         display: flex;
         flex-direction: column;
@@ -99,8 +99,8 @@
         justify-content: space-between;
         padding: 16px 18px;
         border-bottom: 1px solid var(--line);
-        font-size: 14px;
-        font-weight: 700;
+        font-size: var(--fs-lg);
+        font-weight: 600;
       }
       #notif .close {
         border: 0;
@@ -109,7 +109,7 @@
         cursor: pointer;
         width: 28px;
         height: 28px;
-        border-radius: 8px;
+        border-radius: var(--r-md);
         display: grid;
         place-items: center;
       }
@@ -127,10 +127,10 @@
         color: var(--muted);
         cursor: pointer;
         font: inherit;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-weight: 500;
         padding: 4px 8px;
-        border-radius: 8px;
+        border-radius: var(--r-md);
       }
       #notif-clear:hover {
         background: var(--hover);
@@ -164,7 +164,7 @@
       .nrow .dot {
         width: 6px;
         height: 6px;
-        border-radius: 999px;
+        border-radius: var(--r-pill);
         background: var(--accent);
         margin-top: 6px;
         flex-shrink: 0;
@@ -173,17 +173,17 @@
         background: var(--dim);
       }
       .nrow .text {
-        font-size: 13px;
+        font-size: var(--fs-md);
         color: var(--fg2);
       }
       .nrow .time {
-        font-size: 11px;
+        font-size: var(--fs-xs);
         color: var(--muted);
         margin-top: 4px;
       }
       .empty {
         padding: 24px 18px;
-        font-size: 13px;
+        font-size: var(--fs-md);
         color: var(--muted);
       }
 
@@ -200,9 +200,9 @@
         background: var(--card);
         border: 1px solid var(--line2);
         color: var(--fg);
-        font-size: 13px;
+        font-size: var(--fs-md);
         padding: 10px 16px;
-        border-radius: 10px;
+        border-radius: var(--r-md);
         box-shadow: var(--shadow-pop);
         z-index: 40;
       }

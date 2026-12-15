@@ -1,6 +1,8 @@
 import {
+  BROWSER_TAB_HIBERNATE_AFTER_MS,
   CRM_VIEW_ID,
   MEDIA_ACTIVE_PROBE,
+  MEDIA_PIN_QUIET_MS,
   hibernateAfterMs,
   keepAwakeBlocksHibernation,
   maxLoadedViewsUnderPressure,
@@ -10,6 +12,7 @@ import {
   recommendedMaxLoadedViews,
   shouldBlockHibernation,
   shouldHibernateForIdle,
+  type HibernateCandidate,
   type MediaProbeResult,
   type MemoryPressure,
 } from "@adr/view-lifecycle";
@@ -149,14 +152,34 @@ export function createHibernationController(deps: HibernationDeps) {
       .finally(() => clearTimeout(timer));
   }
 
+  // Última vez que cada serviço foi visto tocando som. Carimbado a cada passada
+  // (o pin é consultado para toda aba carregada), então a precisão é de 1 min.
+  const lastAudibleAt = new Map<string, number>();
+  function audibleNow(id: string): boolean {
+    const audible = Boolean(deps.serviceContents(id)?.isCurrentlyAudible());
+    if (audible) lastAudibleAt.set(id, now());
+    return audible;
+  }
+
+  /** Aba do navegador — faixa de abas é o serviço "browser" (ver hasTabStrip). */
+  function isBrowserTab(id: string): boolean {
+    return deps.serviceInfo(id)?.kind === "browser";
+  }
+
   function serviceKeepAwake(id: string, pressure: MemoryPressure): boolean {
     const info = deps.serviceInfo(id);
     if (!info) return false;
+    const audible = audibleNow(id);
+    const at = now();
+    // Conta do último play OU do último uso: o relógio de ociosidade sozinho
+    // corre desde o clique na aba, e derrubava o vídeo que ainda tocava.
+    const lastActive = Math.max(deps.lastUsedAt.get(id) || 0, lastAudibleAt.get(id) || 0);
     return keepAwakeBlocksHibernation({
       keepAwake: info.keepAwake,
       pressure,
-      audible: Boolean(deps.serviceContents(id)?.isCurrentlyAudible()),
+      audible,
       mediaService: isMediaKind(info.kind),
+      mediaQuiet: at - lastActive >= MEDIA_PIN_QUIET_MS,
     });
   }
 
@@ -169,7 +192,7 @@ export function createHibernationController(deps: HibernationDeps) {
     if (deps.activeServiceId() === id && !deps.nobodyWatching()) return false;
     // Sinal do próprio Chromium: pega Web Audio também (nota de voz do WhatsApp
     // toca sem <audio>, e a sonda de DOM não a vê).
-    if (contents.isCurrentlyAudible()) return false;
+    if (audibleNow(id)) return false;
     // A transferência é da sessão, que pode ser de vários serviços: durante um
     // download nenhuma view fecha por iniciativa do app.
     if (deps.downloadsInProgress()) return false;
@@ -229,20 +252,29 @@ export function createHibernationController(deps: HibernationDeps) {
       else if (activeId) deps.lastUsedAt.set(activeId, at);
     }
     for (const id of deps.serviceIds()) {
+      const info = deps.serviceInfo(id);
+      // Aba do navegador espera 30 min sob pressão normal, salvo prazo escolhido
+      // pelo usuário para o serviço, que continua mandando. Em high/critical o
+      // `hibernateAfterMs` corta para 3 min/1 min e a espera some sozinha.
+      const afterMinutes =
+        info?.kind === "browser"
+          ? (info.hibernateAfterMinutes ?? BROWSER_TAB_HIBERNATE_AFTER_MS / 60_000)
+          : info?.hibernateAfterMinutes;
       const idle = shouldHibernateForIdle({
         lastUsedAt: deps.lastUsedAt.get(id) || 0,
         now: at,
-        idleMs: hibernateAfterMs(pressure, hidden, deps.serviceInfo(id)?.hibernateAfterMinutes),
+        idleMs: hibernateAfterMs(pressure, hidden, afterMinutes),
         isActive: id === activeId,
         hidden,
       });
       if (idle && (await canHibernate(id, pressure))) deps.hibernateService(id, { reason: "idle", pressure });
     }
-    const candidates = deps.serviceIds().map((id) => ({
+    const candidates: HibernateCandidate[] = deps.serviceIds().map((id) => ({
       id,
       lastUsedAt: deps.lastUsedAt.get(id) || 0,
       keepAwake: serviceKeepAwake(id, pressure) || deps.messengerStaysAwake(id, pressure),
       active: id === activeId,
+      browserTab: isBrowserTab(id),
     }));
     if (deps.crmIds().length) {
       candidates.push({

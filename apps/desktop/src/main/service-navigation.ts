@@ -164,8 +164,9 @@ export function serviceDriftedOffSite(
   kind: ServiceKind,
   currentUrl: string,
   homeUrl: string,
+  customSite = false,
 ): boolean {
-  if (kind === "browser") return false;
+  if (kind === "browser" && !customSite) return false;
   const homes = [homeUrl, ...(OTHER_HOME_ORIGINS[kind] ?? [])];
   return Boolean(currentUrl) && !homes.some((home) => isSameOriginAs(currentUrl, home));
 }

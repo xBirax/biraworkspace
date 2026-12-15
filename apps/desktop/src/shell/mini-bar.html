@@ -15,9 +15,9 @@
       body {
         margin: 0;
         height: 100%;
-        background: #0b141b;
-        color: #e8eef3;
-        font: 12px/1 "Segoe UI", system-ui, sans-serif;
+        background: var(--bar, #0c0d10);
+        color: var(--fg, #f5f7fa);
+        font: var(--fs-sm, 12px)/1 var(--adr-font, "Segoe UI", system-ui, sans-serif);
         user-select: none;
         overflow: hidden;
       }
@@ -27,13 +27,13 @@
         gap: 6px;
         height: 100%;
         padding: 0 4px 0 10px;
-        border-bottom: 1px solid #1f2c36;
+        border-bottom: 1px solid var(--line2, rgba(255, 255, 255, 0.1));
       }
       .dot {
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: #e5484d;
+        background: var(--danger-fg, #f87171);
         flex: none;
       }
       .title {
@@ -44,7 +44,7 @@
       }
       button {
         border: 0;
-        border-radius: 6px;
+        border-radius: var(--r-sm, 6px);
         background: transparent;
         color: inherit;
         height: 22px;
@@ -55,8 +55,11 @@
       }
       button:hover,
       button:focus-visible {
-        background: #1f2c36;
-        outline: none;
+        background: var(--hover, rgba(255, 255, 255, 0.08));
+      }
+      button:focus-visible {
+        outline: 2px solid var(--focus, #6ee7b7);
+        outline-offset: -2px;
       }
     </style>
   </head>

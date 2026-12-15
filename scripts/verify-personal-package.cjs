@@ -4,9 +4,10 @@ const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
-const binary=path.join(root,'apps/desktop/release/win-unpacked/biraworkspace.exe');
+const binary=process.argv[2] || path.join(root,'apps/desktop/release/win-unpacked/biraworkspace.exe');
 const env={...process.env,BIRA_TEST_HIDDEN:'1'};
-delete env.ELECTRON_RUN_AS_NODE;delete env.BIRA_TEST_PROFILE;
+delete env.ELECTRON_RUN_AS_NODE;
+env.BIRA_TEST_PROFILE=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'bira-pkg-'));
 let socket,finished=false,sequence=0;
 const pending=new Map();
 const child=spawn(binary,['--inspect=127.0.0.1:0'],{env,cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
@@ -31,7 +32,7 @@ child.stderr.on('data',data=>{
     if(result)break;await wait(100);
    }
    assert(result,'shell do pacote carregado');assert.equal(result.packaged,true);assert.equal(result.name,'BiraWorkspace');
-   assert.equal(path.basename(result.profile),'BiraWorkspace');assert.equal(result.state.personal,true);assert.equal(result.state.update.phase,'disabled');assert(!result.state.rail.includes('crm'));
+   assert.equal(result.profile,env.BIRA_TEST_PROFILE);assert.equal(result.state.personal,true);assert.equal(result.state.update.phase,'disabled');assert(!result.state.rail.includes('crm'));
    fs.writeFileSync(path.join(root,'.test-results/package-runtime.json'),JSON.stringify({passed:true,binary,profile:result.profile,checks:['executável empacotado','identidade Bira','perfil separado','boot sem CRM','updater desligado']},null,2));
    await evaluate(`setTimeout(()=>${electronExpression}.app.quit(),100);true`);
    finished=true;clearTimeout(timeout);socket.close();console.log('PASS: executável BiraWorkspace empacotado');

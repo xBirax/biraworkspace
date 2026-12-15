@@ -1,4 +1,4 @@
-import { app, BaseWindow, crashReporter, dialog, Menu, type WebContents } from "electron";
+import { app, BaseWindow, components, crashReporter, dialog, Menu, type WebContents } from "electron";
 import {cleanVoiceTemp} from "./local-transcription.js";
 import { backupsDirectory } from "./profile-backup.js";
 import { migrateLegacyProfile } from "./legacy-profile.js";
@@ -14,8 +14,10 @@ const locale = "pt-BR";
 app.commandLine.appendSwitch("lang", locale);
 app.on("session-created", session => session.setUserAgent(session.getUserAgent(), locale));
 if (process.platform==="linux") {app.commandLine.appendSwitch("class","BiraWorkspace");app.setDesktopName("biraworkspace.desktop");}
-app.setPath("userData", !app.isPackaged && process.env["BIRA_TEST_PROFILE"]
-  ? path.resolve(process.env["BIRA_TEST_PROFILE"])
+const testProfile = process.env["BIRA_TEST_PROFILE"];
+const isolatedTest = Boolean(testProfile && (!app.isPackaged || process.env["BIRA_TEST_HIDDEN"] === "1"));
+app.setPath("userData", isolatedTest && testProfile
+  ? path.resolve(testProfile)
   : path.join(app.getPath("appData"), app.isPackaged ? "BiraWorkspace" : "BiraWorkspace Dev"));
 if (process.platform === "win32") app.setAppUserModelId(app.isPackaged ? WINDOWS_APP_ID : `${WINDOWS_APP_ID}.dev`);
 // Antes de qualquer lock no perfil: traz as sessões do ADR Workspace instalado na mesma conta.
@@ -46,8 +48,9 @@ if (process.platform === "linux") {
   fs.closeSync(admission);
 }
 crashReporter.start({ uploadToServer: false });
-app.commandLine.appendSwitch("disk-cache-size", "104857600");
-app.commandLine.appendSwitch("disable-features", "SpareRendererForSitePerProcess");
+// 512 MB de cache em disco cabem as abas do navegador sem rebaixar recursos; o
+// processo de reserva do Chromium fica, porque ele adianta cada aba nova.
+app.commandLine.appendSwitch("disk-cache-size", "536870912");
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 // O copiador abre o mesmo arquivo com FileShare.None. O sistema libera
 // o descritor mesmo após uma queda. Esperar antes de abrir as sessões.
@@ -72,7 +75,29 @@ app.on("second-instance", () => {
   win?.focus();
 });
 let flushSessions: (() => Promise<void>) | undefined;
-app.whenReady().then(() => {
+/**
+ * O CDM do Widevine é um componente da CastLabs baixado sob demanda para o
+ * perfil. Sem pedir por ele, o perfil do BiraWorkspace nunca o recebeu e o
+ * Spotify respondia "a reprodução de conteúdo protegido não está ativa", mesmo
+ * com o pacote assinado (VMP). O teto evita que um download travado segure a
+ * janela: pior um Spotify mudo do que um app que não abre.
+ */
+async function installWidevine(): Promise<void> {
+  if (!components?.whenReady) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      components.whenReady(),
+      new Promise((resolve) => { timer = setTimeout(resolve, 8_000); }),
+    ]);
+    console.info("Widevine", JSON.stringify(components.status?.() ?? {}));
+  } catch (error) {
+    console.error("Widevine indisponível", error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+app.whenReady().then(async () => {
   if (!primary) return;
   if (legacyRunning) {
     // Copiar um perfil aberto corromperia as sessões; nada é gravado nesta abertura.
@@ -86,8 +111,10 @@ app.whenReady().then(() => {
     app.exit(0);
     return;
   }
+  // Perfil de teste não vai à rede.
+  if (!isolatedTest) await installWidevine();
   void cleanVoiceTemp().catch(()=>console.warn("Limpeza de áudio temporário indisponível"));
-  try { registerStartMenuShortcut(); } catch (error) { console.warn("Atalho do menu Iniciar", error); }
+  try { if (!isolatedTest) registerStartMenuShortcut(); } catch (error) { console.warn("Atalho do menu Iniciar", error); }
   Menu.setApplicationMenu(null);
   createWorkspaceWindow({
     personal: true,

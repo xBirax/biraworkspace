@@ -7,7 +7,7 @@ const {execFileSync} = require('node:child_process');
 exports.default = async context => {
   if (context.electronPlatformName !== 'win32') return;
   const cache = path.join(process.env.LOCALAPPDATA,'electron-builder','Cache','winCodeSign');
-  const tool = fs.existsSync(cache) && fs.readdirSync(cache)
+  const tool = process.env.BIRA_RCEDIT || fs.existsSync(cache) && fs.readdirSync(cache)
     .map(dir=>path.join(cache,dir,'rcedit-x64.exe')).find(file=>fs.existsSync(file));
   if (!tool) throw Error('rcedit do electron-builder não encontrado; não gerar pacote com ícone padrão.');
   execFileSync(tool,[path.join(context.appOutDir,'biraworkspace.exe'),
