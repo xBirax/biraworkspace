@@ -48,8 +48,9 @@ if (process.platform === "linux") {
   fs.closeSync(admission);
 }
 crashReporter.start({ uploadToServer: false });
-app.commandLine.appendSwitch("disk-cache-size", "104857600");
-app.commandLine.appendSwitch("disable-features", "SpareRendererForSitePerProcess");
+// 512 MB de cache em disco cabem as abas do navegador sem rebaixar recursos; o
+// processo de reserva do Chromium fica, porque ele adianta cada aba nova.
+app.commandLine.appendSwitch("disk-cache-size", "536870912");
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 // O copiador abre o mesmo arquivo com FileShare.None. O sistema libera
 // o descritor mesmo após uma queda. Esperar antes de abrir as sessões.
