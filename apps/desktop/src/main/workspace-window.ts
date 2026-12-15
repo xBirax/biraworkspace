@@ -3755,7 +3755,12 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     downloads.attachSession(ses, {
       askDestination: (contents) => opts.viewMeta.get(contents as WebContents)?.kind === "browser",
     });
-    adBlocker.attach(ses);
+    // A sessão do Google é dividida com o Bira Browser: basta UM serviço com
+    // faixa de abas nesta partição para o bloqueio de anúncios continuar nela.
+    const hostsTabStrip = appState.services.some(
+      (s) => !s.deletedAt && servicePartition(s) === partitionName && hasTabStrip(s.kind, s.customSite),
+    );
+    adBlocker.attach(ses, { ads: hostsTabStrip });
     configureSpellChecker(ses, partitionName);
     // Separa "o cookie sumiu do disco" de "o cookie está lá e o Spotify recusa",
     // que é a dúvida quando a sessão não sobrevive ao fechamento. Só nome e
