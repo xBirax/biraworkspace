@@ -236,6 +236,10 @@ const TITLEBAR_PX = 36;
 const BROWSER_TOOLBAR_PX = 48;
 /** Faixa de abas, dentro da mesma view da barra (ver browser-tabs.ts). */
 const BROWSER_TABSTRIP_PX = 36;
+/** Linha da lista de sugestões da barra: a mesma altura do CSS da barra. */
+const SUGGESTION_ROW_PX = 34;
+/** Moldura da lista (borda + respiro) somada às linhas. */
+const SUGGESTION_GAP_PX = 10;
 
 /**
  * Derivado de `ServiceKind`, e não uma segunda lista escrita à mão.
@@ -931,11 +935,39 @@ export function createWorkspaceWindow(opts: {
     win.setBackgroundColor(themeBackground());
     shellView.setBackgroundColor(themeBackground());
     livePanel()?.setBackgroundColor(themeBackground());
-    browserToolbar?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0c0d10" : "#ffffff");
   };
   nativeTheme.on("updated", syncThemeBackgrounds);
   win.on("closed", () => nativeTheme.off("updated", syncThemeBackgrounds));
   let browserToolbarLoaded = false;
+  /**
+   * Altura que a view da barra ganha por cima da página enquanto a lista de
+   * sugestões está aberta. A view é recortada na altura dela: sem isso a lista
+   * some atrás do conteúdo.
+   */
+  let toolbarOverlayPx = 0;
+  /** Altura normal da barra (+ faixa de abas), carimbada pelo layout. */
+  let toolbarBasePx = BROWSER_TOOLBAR_PX;
+  /**
+   * Só a view da barra muda de tamanho: a página mantém os limites, então nada
+   * reflui e nenhum evento de resize chega nela enquanto a pessoa digita.
+   */
+  function setToolbarOverlay(px: number): void {
+    const next = Math.max(0, Math.min(Math.round(px), 320));
+    if (next === toolbarOverlayPx) return;
+    toolbarOverlayPx = next;
+    const toolbar = browserToolbar;
+    if (!toolbar || toolbar.webContents.isDestroyed()) return;
+    const bounds = toolbar.getBounds();
+    const height = toolbarBasePx + next;
+    // Barra embaixo: a borda de baixo é fixa, então cresce para cima.
+    const y =
+      (appState.settings.browserToolbarPosition || "top") === "bottom"
+        ? bounds.y + bounds.height - height
+        : bounds.y;
+    toolbar.setBounds({ x: bounds.x, y, width: bounds.width, height });
+    // place() só ajusta limites: coberta a página, a barra volta ao topo da pilha.
+    if (next > 0) win.contentView.addChildView(toolbar);
+  }
   const ensureBrowserToolbar = (): WebContentsView => {
     if (browserToolbar?.webContents && !browserToolbar.webContents.isDestroyed()) return browserToolbar;
     const view = new WebContentsView({
@@ -949,7 +981,9 @@ export function createWorkspaceWindow(opts: {
     });
     browserToolbar = view;
     browserToolbarLoaded = true;
-    view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0c0d10" : "#ffffff");
+    // Transparente: a view cresce por cima da página com a lista de sugestões e
+    // só a lista deve cobri-la. O fundo da barra vem do CSS dela.
+    view.setBackgroundColor("#00000000");
     opts.viewMeta.set(view.webContents, { kind: "shell", workspaceId });
     view.webContents.on("will-navigate", (event) => event.preventDefault());
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -989,6 +1023,7 @@ export function createWorkspaceWindow(opts: {
     browserToolbarLoaded = false;
     lastBrowserTabs = "";
     lastBrowserState = "";
+    toolbarOverlayPx = 0;
     if (!view) return;
     const contents = view.webContents;
     stopFind(false);
@@ -2362,6 +2397,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
       loading: view.webContents.isLoading(),
       favicon: browserFavicons.get(svc.id) ?? null,
       zoom: Math.round(sitePageZoom(view.webContents) * 100),
+      // A página da barra mostra a faixa pela altura da view; com a lista de
+      // sugestões a view cresce, então quem decide é este valor.
+      tabStrip: hasTabStrip(svc.kind, svc.customSite),
     };
     const stateJson = JSON.stringify(state);
     if (stateJson !== lastBrowserState) {
@@ -2721,12 +2759,16 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
         // A faixa de abas mora na mesma view da barra: a página da barra mostra
         // a faixa quando a view tem altura para ela (ver browser-toolbar.html).
         const toolbarPx = BROWSER_TOOLBAR_PX + (hasTabStrip(svc.kind, svc.customSite) ? BROWSER_TABSTRIP_PX : 0);
+        // A lista de sugestões passa da altura da barra: a view cresce por cima
+        // da página (que mantém os limites) e volta ao normal quando fecha.
+        const overlayPx = toolbarOverlayPx;
+        toolbarBasePx = toolbarPx;
         if (toolbarPosition === "bottom") {
           place(toolbar, {
             x: main.x,
-            y: main.y + main.height - toolbarPx,
+            y: main.y + main.height - toolbarPx - overlayPx,
             width: main.width,
-            height: toolbarPx,
+            height: toolbarPx + overlayPx,
           });
           place(view, {
             x: main.x,
@@ -2739,7 +2781,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
             x: main.x,
             y: main.y,
             width: main.width,
-            height: toolbarPx,
+            height: toolbarPx + overlayPx,
           });
           place(view, {
             x: main.x,
@@ -2748,6 +2790,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
             height: Math.max(main.height - toolbarPx, 0),
           });
         }
+        // place() só ajusta limites: a barra precisa voltar para o topo da pilha
+        // quando cobre a página.
+        if (overlayPx > 0) win.contentView.addChildView(toolbar);
       } else {
         place(view, main);
       }
@@ -7465,6 +7510,16 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     if (event.sender !== browserToolbar?.webContents) return { ok: false };
     void showPasswordVaultMenu();
     return { ok: true };
+  });
+
+  handleToolbar("browser:suggest", (_e, input: unknown) => {
+    if (typeof input !== "string" || input.length > 200) {
+      setToolbarOverlay(0);
+      return [];
+    }
+    const items = browserHistory.suggest(input);
+    setToolbarOverlay(items.length ? items.length * SUGGESTION_ROW_PX + SUGGESTION_GAP_PX : 0);
+    return items;
   });
 
   handleToolbar("browser:navigate", (_e, input: string, completeWww?: boolean) => {

@@ -318,4 +318,58 @@ describe("BrowserHistoryStore", () => {
       vi.useRealTimers();
     }
   });
+
+  /** Store com relógio ajustável, para montar contagem e recência à mão. */
+  const seeded = (visits: [number, string, string][]) => {
+    let now = 0;
+    const store = new BrowserHistoryStore(tempFile(), storage(), () => now);
+    for (const [at, url, title] of visits) {
+      now = at;
+      store.visit(url, title);
+    }
+    return store;
+  };
+
+  it("sugere por endereço sem esquema e sem www, e por título", () => {
+    const store = seeded([
+      [1000, "https://www.exemplo.com/artigo", "Um artigo"],
+      [2000, "https://outro.com/", "Manual do Exemplo"],
+      [3000, "https://terceiro.com/", "Nada a ver"],
+    ]);
+    // O "https://" e o "www." saem do endereço comparado.
+    expect(store.suggest("exemplo").map((item) => item.url)).toEqual([
+      "https://outro.com/",
+      "https://www.exemplo.com/artigo",
+    ]);
+    expect(store.suggest("https")).toEqual([]);
+    // Título também conta, sem diferenciar maiúsculas.
+    expect(store.suggest("MANUAL").map((item) => item.url)).toEqual(["https://outro.com/"]);
+  });
+
+  it("ordena por visitas e, no empate, pela visita mais recente", () => {
+    const store = seeded([
+      [1000, "https://muitas.com/", "Muitas"],
+      [2000, "https://muitas.com/", "Muitas"],
+      [3000, "https://muitas.com/", "Muitas"],
+      // Mesma contagem, recência diferente: a mais nova vem antes.
+      [4000, "https://antiga.com/", "Antiga"],
+      [5000, "https://nova.com/", "Nova"],
+    ]);
+    expect(store.suggest(".com").map((item) => item.url)).toEqual([
+      "https://muitas.com/",
+      "https://nova.com/",
+      "https://antiga.com/",
+    ]);
+  });
+
+  it("respeita o limite e devolve nada com menos de dois caracteres", () => {
+    const store = seeded(
+      Array.from({ length: 8 }, (_, index) => [1000 + index, `https://site${index}.com/`, `Site ${index}`] as [number, string, string]),
+    );
+    expect(store.suggest("site")).toHaveLength(6);
+    expect(store.suggest("site", 2)).toHaveLength(2);
+    expect(store.suggest("")).toEqual([]);
+    expect(store.suggest("s")).toEqual([]);
+    expect(store.suggest("   ")).toEqual([]);
+  });
 });

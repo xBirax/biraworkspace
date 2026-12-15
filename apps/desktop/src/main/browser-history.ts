@@ -153,6 +153,10 @@ export function pruneHistory(entries: readonly HistoryEntry[], now: number): His
 
 const fold = (text: string): string => text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
+/** Endereço como aparece na barra: sem "https://", "http://" e sem "www.". */
+const plainAddress = (url: string): string =>
+  url.replace(/^https?:\/\//i, "").replace(/^www\./i, "").toLowerCase();
+
 /**
  * Busca por título e endereço, sem acento e sem diferenciar maiúscula; cada
  * palavra digitada tem de aparecer. Mais recentes primeiro.
@@ -354,6 +358,25 @@ export class BrowserHistoryStore {
     this.load();
     this.entries = pruneHistory(this.entries, this.now());
     return searchHistory(this.entries, query, limit);
+  }
+
+  /**
+   * Sugestões da barra de endereço: endereço (sem esquema e sem www) ou título
+   * contendo o texto, mais visitadas primeiro e, no empate, a mais recente.
+   * Sem pruneHistory: consulta não é gravação.
+   */
+  suggest(prefix: string, limit = 6): { url: string; title: string }[] {
+    this.load();
+    const needle = fold(String(prefix ?? "").trim());
+    if (needle.length < 2) return [];
+    return this.entries
+      .filter(
+        (entry) =>
+          plainAddress(entry.url).includes(needle) || fold(entry.title).includes(needle),
+      )
+      .sort((a, b) => b.visitCount - a.visitCount || b.lastVisitedAt - a.lastVisitedAt)
+      .slice(0, Math.max(0, limit))
+      .map((entry) => ({ url: entry.url, title: entry.title }));
   }
 
   remove(url: string): void {
