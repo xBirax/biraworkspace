@@ -28,6 +28,11 @@ contextBridge.exposeInMainWorld("adrBrowser", {
   toggleSiteAllowlist: () => ipcRenderer.invoke("browser:toggle-site-allowlist"),
   getVaultState: () => ipcRenderer.invoke("browser:get-vault-state"),
   openVaultMenu: () => ipcRenderer.invoke("browser:vault-menu"),
+  onState: (handler) => {
+    const listener = (_e, state) => handler(state);
+    ipcRenderer.on("browser:state", listener);
+    return () => ipcRenderer.removeListener("browser:state", listener);
+  },
   onUrl: (handler) => {
     const listener = (_e, url) => handler(url);
     ipcRenderer.on("browser:url", listener);

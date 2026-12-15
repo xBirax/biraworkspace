@@ -956,6 +956,7 @@ export function createWorkspaceWindow(opts: {
     view.webContents.on("did-finish-load", () => {
       if (browserToolbar !== view) return;
       lastBrowserTabs = "";
+      lastBrowserState = "";
       pushBrowserToolbarState();
     });
     view.webContents.on("render-process-gone", () => {
@@ -987,6 +988,7 @@ export function createWorkspaceWindow(opts: {
     browserToolbar = null;
     browserToolbarLoaded = false;
     lastBrowserTabs = "";
+    lastBrowserState = "";
     if (!view) return;
     const contents = view.webContents;
     stopFind(false);
@@ -1608,6 +1610,8 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   }
   /** Última faixa enviada (JSON), para não reenviar a cada broadcastState. */
   let lastBrowserTabs = "";
+  /** Último estado da barra enviado (JSON), pelo mesmo motivo. */
+  let lastBrowserState = "";
   /** WebContents onde a busca da barra (Ctrl+F) está ativa. */
   let findTargetId: number | null = null;
   /**
@@ -2341,20 +2345,29 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     const svc = activeService();
     if (!view || !svc || !serviceNeedsChrome(svc)) return;
     const url = view.webContents.getURL();
-    browserToolbar?.webContents.send("browser:url", url.startsWith("data:") ? "" : url);
-    browserToolbar?.webContents.send("browser:nav", {
-      canGoBack: view.webContents.navigationHistory.canGoBack(),
-      canGoForward: view.webContents.navigationHistory.canGoForward(),
-      adrLoadFailed: failedAdrPages.has(view.webContents),
-    });
-    browserToolbar?.webContents.send("browser:adblock", {
-      ...adBlocker.stateFor(view.webContents.id, url),
-      externalBrowser: preferredBrowser(),
-    });
-    browserToolbar?.webContents.send("browser:vault", vaultStateFor(url));
-    browserToolbar?.webContents.send("browser:loading", view.webContents.isLoading());
-    browserToolbar?.webContents.send("browser:favicon", browserFavicons.get(svc.id) ?? null);
-    browserToolbar?.webContents.send("browser:zoom", Math.round(sitePageZoom(view.webContents) * 100));
+    // Um objeto em vez de sete mensagens: a barra roda em outro processo e cada
+    // send atravessa o IPC. Só sai quando o conteúdo muda, como pushBrowserTabs.
+    const state = {
+      url: url.startsWith("data:") ? "" : url,
+      nav: {
+        canGoBack: view.webContents.navigationHistory.canGoBack(),
+        canGoForward: view.webContents.navigationHistory.canGoForward(),
+        adrLoadFailed: failedAdrPages.has(view.webContents),
+      },
+      adblock: {
+        ...adBlocker.stateFor(view.webContents.id, url),
+        externalBrowser: preferredBrowser(),
+      },
+      vault: vaultStateFor(url),
+      loading: view.webContents.isLoading(),
+      favicon: browserFavicons.get(svc.id) ?? null,
+      zoom: Math.round(sitePageZoom(view.webContents) * 100),
+    };
+    const stateJson = JSON.stringify(state);
+    if (stateJson !== lastBrowserState) {
+      lastBrowserState = stateJson;
+      browserToolbar?.webContents.send("browser:state", state);
+    }
     if (linkTabChain && linkTabChain.opener !== svc.id) linkTabChain = null;
     // Sem `force`: isto roda a cada contador do bloqueador (250 ms) e cada
     // redesenho da faixa recriava as abas entre o mousedown e o mouseup — o
@@ -2418,6 +2431,9 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
   const pushBrowserLoading = (view: WebContentsView): void => {
     if (activeServiceView() !== view || view.webContents.isDestroyed()) return;
     browserToolbar?.webContents.send("browser:loading", view.webContents.isLoading());
+    // Envio avulso muda a barra sem passar pelo estado guardado: o próximo
+    // pushBrowserToolbarState reenvia em vez de achar que nada mudou.
+    lastBrowserState = "";
   };
 
   const configureSpellChecker = (ses: Electron.Session, partition: string): void => {
@@ -4087,7 +4103,10 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     view.webContents.on("page-favicon-updated", (_e, favicons) => {
       const icon = pickFavicon(favicons);
       browserFavicons.set(svc.id, icon);
-      if (activeServiceView() === view) browserToolbar?.webContents.send("browser:favicon", icon);
+      if (activeServiceView() === view) {
+        browserToolbar?.webContents.send("browser:favicon", icon);
+        lastBrowserState = "";
+      }
       if (hasTabStrip(svc.kind, svc.customSite)) pushBrowserTabs();
     });
     view.webContents.on("found-in-page", (_e, result) => {
@@ -5768,6 +5787,7 @@ button{margin-top:22px;padding:10px 16px;border-radius:9px;border:0;background:#
     for (const other of serviceViews.values()) applyPageZoom(other.webContents);
     if (activeServiceView() === view) {
       browserToolbar?.webContents.send("browser:zoom", Math.round(next * 100));
+      lastBrowserState = "";
     }
   }
 

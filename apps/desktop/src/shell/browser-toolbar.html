@@ -1200,7 +1200,7 @@
         window.adrBrowser?.navigate(input.value);
       };
 
-      window.adrBrowser?.onUrl?.((url) => {
+      function renderUrl(url) {
         // Chega sozinho (bloqueio de anúncio, ajuste salvo): com o campo em uso,
         // sobrescrever apagava o endereço que a pessoa estava digitando.
         // `hasFocus` junto: depois do clique na página o activeElement continua
@@ -1211,7 +1211,8 @@
         if (!typing) input.value = currentUrl;
         renderSecurity(currentUrl);
         renderFavorite();
-      });
+      }
+      window.adrBrowser?.onUrl?.(renderUrl);
       function renderAppearance(appearance) {
         window.__adrState = appearance || { theme: "system" };
         applyTheme(window.__adrState);
@@ -1219,18 +1220,34 @@
       renderAppearance({ theme: "system" });
       window.adrBrowser?.onAppearance?.(renderAppearance);
       window.adrBrowser?.getAppearance?.().then(renderAppearance).catch(() => undefined);
-      window.adrBrowser?.onNavState?.((state) => {
+      function renderNav(state) {
         document.getElementById("adr-retry").hidden = !state.adrLoadFailed;
         document.getElementById("back").disabled = !state.canGoBack;
         document.getElementById("forward").disabled = !state.canGoForward;
-      });
-      window.adrBrowser?.onAdBlockState?.((state) => {
+      }
+      window.adrBrowser?.onNavState?.(renderNav);
+      function renderAdBlockState(state) {
         adBlockState = state || adBlockState;
         renderAdBlock();
-      });
-      window.adrBrowser?.onVaultState?.((state) => {
+      }
+      window.adrBrowser?.onAdBlockState?.(renderAdBlockState);
+      function renderVaultState(state) {
         vaultState = state || vaultState;
         renderVault();
+      }
+      window.adrBrowser?.onVaultState?.(renderVaultState);
+      // browser:state traz os sete valores juntos, na ordem dos canais antigos.
+      // Os canais antigos ficam: os envios isolados (loading, favicon, zoom)
+      // continuam chegando por eles.
+      window.adrBrowser?.onState?.((state) => {
+        if (!state) return;
+        renderUrl(state.url);
+        renderNav(state.nav);
+        renderAdBlockState(state.adblock);
+        renderVaultState(state.vault);
+        renderLoading(state.loading);
+        renderFavicon(state.favicon);
+        renderZoom(state.zoom);
       });
       window.adrBrowser?.onLoading?.(renderLoading);
       window.adrBrowser?.onFavicon?.(renderFavicon);
