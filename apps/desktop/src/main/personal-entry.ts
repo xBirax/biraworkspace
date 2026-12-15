@@ -1,4 +1,4 @@
-import { app, BaseWindow, crashReporter, dialog, Menu, type WebContents } from "electron";
+import { app, BaseWindow, components, crashReporter, dialog, Menu, type WebContents } from "electron";
 import {cleanVoiceTemp} from "./local-transcription.js";
 import { backupsDirectory } from "./profile-backup.js";
 import { migrateLegacyProfile } from "./legacy-profile.js";
@@ -74,7 +74,29 @@ app.on("second-instance", () => {
   win?.focus();
 });
 let flushSessions: (() => Promise<void>) | undefined;
-app.whenReady().then(() => {
+/**
+ * O CDM do Widevine é um componente da CastLabs baixado sob demanda para o
+ * perfil. Sem pedir por ele, o perfil do BiraWorkspace nunca o recebeu e o
+ * Spotify respondia "a reprodução de conteúdo protegido não está ativa", mesmo
+ * com o pacote assinado (VMP). O teto evita que um download travado segure a
+ * janela: pior um Spotify mudo do que um app que não abre.
+ */
+async function installWidevine(): Promise<void> {
+  if (!components?.whenReady) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      components.whenReady(),
+      new Promise((resolve) => { timer = setTimeout(resolve, 8_000); }),
+    ]);
+    console.info("Widevine", JSON.stringify(components.status?.() ?? {}));
+  } catch (error) {
+    console.error("Widevine indisponível", error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+app.whenReady().then(async () => {
   if (!primary) return;
   if (legacyRunning) {
     // Copiar um perfil aberto corromperia as sessões; nada é gravado nesta abertura.
@@ -88,6 +110,8 @@ app.whenReady().then(() => {
     app.exit(0);
     return;
   }
+  // Perfil de teste não vai à rede.
+  if (!isolatedTest) await installWidevine();
   void cleanVoiceTemp().catch(()=>console.warn("Limpeza de áudio temporário indisponível"));
   try { if (!isolatedTest) registerStartMenuShortcut(); } catch (error) { console.warn("Atalho do menu Iniciar", error); }
   Menu.setApplicationMenu(null);
