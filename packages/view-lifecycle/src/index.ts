@@ -37,6 +37,7 @@ export function canDestroyWebContents(state: ViewState): boolean {
 }
 
 export {
+  BROWSER_TAB_HIBERNATE_AFTER_MS,
   CRM_VIEW_ID,
   HIBERNATE_AFTER_MS,
   HIBERNATE_MINIMIZED_MS,

@@ -22,6 +22,8 @@ export type HibernateCandidate = {
   lastUsedAt: number;
   keepAwake: boolean;
   active: boolean;
+  /** Aba do navegador: ao voltar, o reload joga fora rolagem e formulário. */
+  browserTab?: boolean;
 };
 
 /** Pin de mídia sem som e fora da frente há tanto tempo deixa de segurar a aba. */
@@ -76,6 +78,14 @@ export function pickViewsToHibernate(
 }
 
 export const HIBERNATE_AFTER_MS = 10 * 60 * 1000;
+
+/**
+ * Aba do navegador custa mais para voltar do que as outras views: o reload da
+ * hibernação perde a rolagem e o formulário. Sob pressão normal ela espera o
+ * triplo; em `high`/`critical` o prazo da pressão continua mandando, porque aí o
+ * problema é a RAM.
+ */
+export const BROWSER_TAB_HIBERNATE_AFTER_MS = 30 * 60 * 1000;
 
 /**
  * Quanto o app está pesando AGORA — não quanta RAM a máquina tem.

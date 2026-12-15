@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  BROWSER_TAB_HIBERNATE_AFTER_MS,
   CRM_VIEW_ID,
   HIBERNATE_AFTER_MS,
   hibernateAfterMs,
@@ -159,6 +160,33 @@ describe("pickViewsToHibernate", () => {
 describe("HIBERNATE_AFTER_MS", () => {
   it("is 10 minutes", () => {
     expect(HIBERNATE_AFTER_MS).toBe(10 * 60 * 1000);
+  });
+});
+
+describe("aba do navegador", () => {
+  const minutes = BROWSER_TAB_HIBERNATE_AFTER_MS / 60_000;
+
+  it("espera 30 minutos, o triplo do prazo normal", () => {
+    expect(BROWSER_TAB_HIBERNATE_AFTER_MS).toBe(30 * 60 * 1000);
+    expect(hibernateAfterMs("normal", false, minutes)).toBe(BROWSER_TAB_HIBERNATE_AFTER_MS);
+  });
+
+  it("sob pressão não tem exceção: vale o prazo da pressão", () => {
+    expect(hibernateAfterMs("high", false, minutes)).toBe(hibernateAfterMs("high"));
+    expect(hibernateAfterMs("critical", false, minutes)).toBe(hibernateAfterMs("critical"));
+    expect(hibernateAfterMs("high", false, minutes)).toBe(3 * 60 * 1000);
+  });
+
+  it("o teto de views carregadas não muda: sai a mais antiga, com ou sem faixa de abas", () => {
+    expect(
+      pickViewsToHibernate(
+        [
+          { id: "wa-1", lastUsedAt: 3, keepAwake: false, active: true },
+          { id: "browser", lastUsedAt: 1, keepAwake: false, active: false, browserTab: true },
+        ],
+        1,
+      ),
+    ).toEqual(["browser"]);
   });
 });
 

@@ -177,6 +177,69 @@ describe("prazo por serviço", () => {
   });
 });
 
+describe("aba do navegador", () => {
+  const MIN = 60_000;
+  // 0,5 GB em 16 GB é normal; 4,5 GB passa do teto de 4 GB sem chegar ao crítico.
+  const NORMAL = () => 0.5 * GB;
+  const HIGH = () => 4.5 * GB;
+
+  /** Só a aba do navegador carregada, ociosa há `idleMs`. */
+  function browserOnly(idleMs: number, appMemoryBytes: () => number = NORMAL) {
+    const ctx = setup({
+      appMemoryBytes,
+      serviceInfo: (id) => {
+        if (!ctx.services.has(id)) return undefined;
+        return { kind: id === "br" ? "browser" : "youtube", keepAwake: false };
+      },
+    });
+    ctx.services.set("br", tab());
+    ctx.services.delete("wa");
+    ctx.services.delete("yt");
+    ctx.lastUsedAt.set("br", NOW - idleMs);
+    return ctx;
+  }
+
+  it("ociosa há 15 min com pressão normal NÃO hiberna", async () => {
+    const { controller, hibernated } = browserOnly(15 * MIN);
+    await controller.enforce();
+    expect(hibernated).toEqual([]);
+  });
+
+  it("ociosa há 35 min com pressão normal hiberna", async () => {
+    const { controller, hibernated } = browserOnly(35 * MIN);
+    await controller.enforce();
+    expect(hibernated).toEqual(["br"]);
+  });
+
+  it("sob pressão high volta à regra atual: 15 min já hiberna", async () => {
+    const { controller, hibernated } = browserOnly(15 * MIN, HIGH);
+    await controller.enforce();
+    expect(hibernated).toEqual(["br"]);
+  });
+
+  it("prazo escolhido pelo usuário para a aba continua mandando", async () => {
+    const ctx = setup({
+      appMemoryBytes: NORMAL,
+      serviceInfo: (id) =>
+        ctx.services.has(id) ? { kind: "browser", keepAwake: false, hibernateAfterMinutes: 5 } : undefined,
+    });
+    ctx.services.set("br", tab());
+    ctx.services.delete("wa");
+    ctx.services.delete("yt");
+    ctx.lastUsedAt.set("br", NOW - 6 * MIN);
+    await ctx.controller.enforce();
+    expect(ctx.hibernated).toEqual(["br"]);
+  });
+
+  it("outro serviço ocioso há 15 min hiberna como antes", async () => {
+    const ctx = setup();
+    ctx.services.delete("yt");
+    ctx.lastUsedAt.set("wa", NOW - 15 * MIN);
+    await ctx.controller.enforce();
+    expect(ctx.hibernated).toEqual(["wa"]);
+  });
+});
+
 describe("passada de hibernação", () => {
   beforeEach(() => vi.useRealTimers());
   afterEach(() => vi.useRealTimers());

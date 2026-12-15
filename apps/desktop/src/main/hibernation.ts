@@ -1,4 +1,5 @@
 import {
+  BROWSER_TAB_HIBERNATE_AFTER_MS,
   CRM_VIEW_ID,
   MEDIA_ACTIVE_PROBE,
   MEDIA_PIN_QUIET_MS,
@@ -11,6 +12,7 @@ import {
   recommendedMaxLoadedViews,
   shouldBlockHibernation,
   shouldHibernateForIdle,
+  type HibernateCandidate,
   type MediaProbeResult,
   type MemoryPressure,
 } from "@adr/view-lifecycle";
@@ -159,6 +161,11 @@ export function createHibernationController(deps: HibernationDeps) {
     return audible;
   }
 
+  /** Aba do navegador — faixa de abas é o serviço "browser" (ver hasTabStrip). */
+  function isBrowserTab(id: string): boolean {
+    return deps.serviceInfo(id)?.kind === "browser";
+  }
+
   function serviceKeepAwake(id: string, pressure: MemoryPressure): boolean {
     const info = deps.serviceInfo(id);
     if (!info) return false;
@@ -245,20 +252,29 @@ export function createHibernationController(deps: HibernationDeps) {
       else if (activeId) deps.lastUsedAt.set(activeId, at);
     }
     for (const id of deps.serviceIds()) {
+      const info = deps.serviceInfo(id);
+      // Aba do navegador espera 30 min sob pressão normal, salvo prazo escolhido
+      // pelo usuário para o serviço, que continua mandando. Em high/critical o
+      // `hibernateAfterMs` corta para 3 min/1 min e a espera some sozinha.
+      const afterMinutes =
+        info?.kind === "browser"
+          ? (info.hibernateAfterMinutes ?? BROWSER_TAB_HIBERNATE_AFTER_MS / 60_000)
+          : info?.hibernateAfterMinutes;
       const idle = shouldHibernateForIdle({
         lastUsedAt: deps.lastUsedAt.get(id) || 0,
         now: at,
-        idleMs: hibernateAfterMs(pressure, hidden, deps.serviceInfo(id)?.hibernateAfterMinutes),
+        idleMs: hibernateAfterMs(pressure, hidden, afterMinutes),
         isActive: id === activeId,
         hidden,
       });
       if (idle && (await canHibernate(id, pressure))) deps.hibernateService(id, { reason: "idle", pressure });
     }
-    const candidates = deps.serviceIds().map((id) => ({
+    const candidates: HibernateCandidate[] = deps.serviceIds().map((id) => ({
       id,
       lastUsedAt: deps.lastUsedAt.get(id) || 0,
       keepAwake: serviceKeepAwake(id, pressure) || deps.messengerStaysAwake(id, pressure),
       active: id === activeId,
+      browserTab: isBrowserTab(id),
     }));
     if (deps.crmIds().length) {
       candidates.push({
