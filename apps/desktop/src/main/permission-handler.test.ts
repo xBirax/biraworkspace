@@ -135,6 +135,13 @@ describe("createPermissionHandler", () => {
     expect(free.check(null, "notifications", WA, {})).toBe(true);
   });
 
+  it("worker sem serviço correspondente não herda a conta registrada por último", () => {
+    const origin = "https://externo.example";
+    const { handler, ses, check } = setup({}, { [`${origin}|notifications`]: true });
+    handler.attach(ses as never, "persist:sites", "browser", "site", () => "https://crm.example");
+    expect(check(null, "notifications", origin, {})).toBe(false);
+  });
+
   it("horário silencioso cala só o service worker; a página não lê 'bloqueado'", () => {
     const hour = new Date().getHours();
     const quietNow = {

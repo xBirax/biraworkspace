@@ -20,9 +20,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Falhou: cancelamento de resposta de rede' }
 if ($LASTEXITCODE -ne 0) { throw 'Falhou: navegacao por notificacoes' }
 & node.exe scripts/verify-shared-glossary.cjs
 if ($LASTEXITCODE -ne 0) { throw 'Falhou: glossário compartilhado e reabertura' }
+$translationPython = Join-Path $env:LOCALAPPDATA 'BiraWorkspace/translation/venv/Scripts/python.exe'
+& $translationPython -I -X utf8 scripts/benchmark-spanish-detection.py apps/desktop/src/main/translate-worker.py
+if ($LASTEXITCODE -ne 0) { throw 'Falhou: detecção de espanhol comercial e controles de português e inglês' }
 & node.exe scripts/run-electron-test.cjs apps/desktop/scripts/test-whatsapp-translation.cjs
 if ($LASTEXITCODE -ne 0) { throw 'Falhou: tradução e envio' }
 $packaged = Join-Path $PSScriptRoot 'apps/desktop/release/win-unpacked/resources/app.asar'
+$buildId = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'apps/desktop/dist/preload/build-id.json') -Raw | ConvertFrom-Json
+$versioned = Join-Path $PSScriptRoot "apps/desktop/release/validado-$buildId/win-unpacked/resources/app.asar"
+if (Test-Path -LiteralPath $versioned) { $packaged = $versioned }
 if (!(Test-Path -LiteralPath $packaged)) { throw 'Gere o pacote Windows antes da verificação de pacote.' }
 try {
   $env:BIRA_TEST_PRELOAD_DIR = Join-Path $packaged 'dist/preload'

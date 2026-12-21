@@ -13,7 +13,7 @@ fs.mkdirSync(destShell, { recursive: true });
 for (const file of ["crm-preload.cjs", "composer-preload.cjs", "gmail-preload.cjs"]) fs.rmSync(path.join(destPreload, file), { force: true });
 fs.rmSync(path.join(destShell, "titlebar.html"), { force: true });
 
-const formActivity = fs.readFileSync(path.join(root, "src/preload/form-activity-preload.cjs"), "utf8");
+const formActivity = ["capture-activity.cjs", "form-activity-preload.cjs"].map(name => fs.readFileSync(path.join(root, "src/preload", name), "utf8")).join("\n");
 fs.writeFileSync(path.join(destPreload, "form-activity-preload.cjs"), formActivity);
 fs.writeFileSync(path.join(destPreload, "microsoft-badge-preload.cjs"), `${formActivity}\n${fs.readFileSync(path.join(root, "src/preload/microsoft-badge-preload.cjs"), "utf8")}`);
 const vendor = path.resolve(root, "../../vendor/adr-crm-extension-0.15.5");

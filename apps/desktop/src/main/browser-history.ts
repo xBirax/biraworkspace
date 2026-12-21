@@ -153,6 +153,10 @@ export function pruneHistory(entries: readonly HistoryEntry[], now: number): His
 
 const fold = (text: string): string => text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
+/** Endereço como aparece na barra: sem "https://", "http://" e sem "www.". */
+const plainAddress = (url: string): string =>
+  url.replace(/^https?:\/\//i, "").replace(/^www\./i, "").toLowerCase();
+
 /**
  * Busca por título e endereço, sem acento e sem diferenciar maiúscula; cada
  * palavra digitada tem de aparecer. Mais recentes primeiro.
@@ -199,6 +203,8 @@ export class BrowserHistoryStore {
   private loaded = false;
   // Changes made before the encrypted baseline becomes readable.
   private pendingWrite = false;
+  /** Memória diverge do disco: só grava com isto ligado. */
+  private dirty = false;
   private discardStoredEntries = false;
   private removedUrls = new Set<string>();
   private pendingTitles = new Map<string, string>();
@@ -274,6 +280,8 @@ export class BrowserHistoryStore {
     } catch {
       // Preserve malformed data before the first successful replacement.
       this.unreadableRaw = raw;
+      // O arquivo não pôde ser lido: o disco não corresponde à memória.
+      this.dirty = true;
     }
     this.finishLoad();
   }
@@ -290,9 +298,13 @@ export class BrowserHistoryStore {
   }
 
   private scheduleSave(): void {
+    this.dirty = true;
     if (!this.loaded) this.pendingWrite = true;
     if (!this.persistent()) return;
-    clearTimeout(this.saveTimer);
+    // Um temporizador por janela, não um por visita: reiniciar a cada chamada
+    // adiava a gravação indefinidamente em navegação contínua, que depois
+    // gravava tudo de uma vez.
+    if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => this.flush(), this.saveDelayMs);
     this.saveTimer.unref?.();
   }
@@ -303,6 +315,8 @@ export class BrowserHistoryStore {
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
     if (!this.loaded || !this.persistent()) return;
+    // Nada mudou desde a última gravação: cifrar e reescrever não muda o disco.
+    if (!this.dirty) return;
     try {
       const payload: HistoryPayload = { version: 1, entries: this.entries, tabs: this.tabsById };
       const ciphertext = this.storage.encryptString(JSON.stringify(payload)).toString("base64");
@@ -314,6 +328,7 @@ export class BrowserHistoryStore {
       const temporary = `${this.filePath}.${process.pid}.tmp`;
       writeDurableFile(temporary, JSON.stringify({ version: 1, ciphertext }));
       fs.renameSync(temporary, this.filePath);
+      this.dirty = false;
     } catch {
       // Histórico é conveniência: sem disco, segue em memória.
     }
@@ -345,6 +360,25 @@ export class BrowserHistoryStore {
     return searchHistory(this.entries, query, limit);
   }
 
+  /**
+   * Sugestões da barra de endereço: endereço (sem esquema e sem www) ou título
+   * contendo o texto, mais visitadas primeiro e, no empate, a mais recente.
+   * Sem pruneHistory: consulta não é gravação.
+   */
+  suggest(prefix: string, limit = 6): { url: string; title: string }[] {
+    this.load();
+    const needle = fold(String(prefix ?? "").trim());
+    if (needle.length < 2) return [];
+    return this.entries
+      .filter(
+        (entry) =>
+          plainAddress(entry.url).includes(needle) || fold(entry.title).includes(needle),
+      )
+      .sort((a, b) => b.visitCount - a.visitCount || b.lastVisitedAt - a.lastVisitedAt)
+      .slice(0, Math.max(0, limit))
+      .map((entry) => ({ url: entry.url, title: entry.title }));
+  }
+
   remove(url: string): void {
     this.load();
     if (!this.loaded && isRecordableUrl(url)) {
@@ -364,6 +398,8 @@ export class BrowserHistoryStore {
       this.pendingTitles.clear();
     }
     this.entries = [];
+    // Limpar é ordem explícita: grava na hora, sem esperar a janela.
+    this.dirty = true;
     this.flush();
   }
 

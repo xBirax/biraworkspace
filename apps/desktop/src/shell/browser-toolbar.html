@@ -7,21 +7,23 @@
     <link rel="stylesheet" href="./tokens.css" />
     <style>
       :root {
-        --adr-ink: #0b141b;
-        --adr-surface: #111c24;
-        --adr-raised: #18252f;
-        --adr-border: #2b3a45;
-        --adr-focus: #4da3ff;
-        --adr-muted: #94a3b8;
-        --adr-white: #ffffff;
+        --adr-ink: var(--bg);
+        --adr-surface: var(--bar);
+        --adr-raised: var(--surface-subtle);
+        --adr-border: var(--line2);
+        --adr-focus: var(--accent);
+        --adr-muted: var(--muted);
+        --adr-white: var(--fg);
       }
       html,
       body {
         margin: 0;
         height: 100%;
-        background: var(--adr-surface);
+        /* Transparente: com a lista de sugestões aberta a view cresce por cima
+           da página, e só a lista deve cobri-la. O fundo fica na .bar e nas abas. */
+        background: transparent;
         color: var(--adr-white);
-        font: 13px/1.3 var(--adr-font);
+        font: var(--fs-md)/1.3 var(--adr-font);
         user-select: none;
       }
       body {
@@ -41,22 +43,19 @@
         padding: 0 10px;
         box-sizing: border-box;
         border-bottom: 1px solid var(--adr-border);
+        background: var(--adr-surface);
       }
       button {
         width: 34px;
         height: 34px;
         border: 1px solid var(--adr-border);
-        border-radius: 8px;
+        border-radius: var(--r-md);
         background: var(--adr-raised);
         color: var(--adr-white);
         cursor: pointer;
       }
       button:hover {
         border-color: var(--adr-focus);
-      }
-      button:disabled {
-        opacity: 0.4;
-        cursor: default;
       }
       form {
         position: relative;
@@ -77,7 +76,7 @@
         padding-left: 34px;
       }
       #reload.loading {
-        font-size: 15px;
+        font-size: var(--fs-lg);
       }
       .find {
         display: none;
@@ -89,7 +88,7 @@
         padding: 0 4px 0 10px;
         box-sizing: border-box;
         border: 1px solid var(--adr-focus);
-        border-radius: 8px;
+        border-radius: var(--r-md);
         background: var(--adr-ink);
       }
       body.finding .find {
@@ -110,11 +109,11 @@
       }
       #find-count {
         color: var(--adr-muted);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         white-space: nowrap;
       }
       #find-count.none {
-        color: #ef4444;
+        color: var(--danger-fg);
       }
       .find button {
         width: 26px;
@@ -129,7 +128,7 @@
         flex: 1;
         min-width: 0;
         height: 34px;
-        border-radius: 8px;
+        border-radius: var(--r-md);
         border: 1px solid var(--adr-border);
         background: var(--adr-ink);
         color: var(--adr-white);
@@ -148,7 +147,7 @@
       .bookmarks button.bm {
         width: auto;
         padding: 0 10px;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--adr-muted);
         white-space: nowrap;
       }
@@ -156,8 +155,8 @@
         width: auto;
         min-width: 50px;
         padding: 0 8px;
-        color: #22c55e;
-        font-weight: 700;
+        color: var(--accent);
+        font-weight: 600;
       }
       #shield.off {
         color: var(--adr-muted);
@@ -165,7 +164,7 @@
       #site-shield {
         width: auto;
         padding: 0 8px;
-        font-size: 11px;
+        font-size: var(--fs-xs);
       }
       #site-shield.allowed {
         color: var(--warn);
@@ -174,14 +173,14 @@
         width: auto;
         min-width: 42px;
         padding: 0 9px;
-        color: #fbbf24;
-        font-weight: 700;
+        color: var(--warn);
+        font-weight: 600;
       }
       #vault.empty {
         color: var(--adr-muted);
       }
       #vault.unavailable {
-        color: #ef4444;
+        color: var(--danger-fg);
       }
 
       /* Página http: aviso dentro da barra de endereço, como o do Chrome. */
@@ -192,10 +191,10 @@
         top: 6px;
         height: 22px;
         padding: 0 8px;
-        border-radius: 11px;
-        background: rgba(239, 68, 68, 0.15);
-        color: #ef4444;
-        font-size: 11px;
+        border-radius: var(--r-lg);
+        background: color-mix(in srgb, var(--danger) 15%, transparent);
+        color: var(--danger-fg);
+        font-size: var(--fs-xs);
         font-weight: 600;
         line-height: 22px;
         pointer-events: none;
@@ -213,7 +212,7 @@
         display: none;
         width: auto;
         padding: 0 8px;
-        font-size: 11px;
+        font-size: var(--fs-xs);
       }
       #zoom.on {
         display: block;
@@ -227,7 +226,7 @@
         border-radius: 50%;
         background: transparent;
         color: inherit;
-        font-size: 11px;
+        font-size: var(--fs-xs);
         line-height: 20px;
       }
       .tabs .tab-audio:hover {
@@ -250,6 +249,11 @@
         .tabs {
           display: flex;
         }
+      }
+      /* A altura extra da lista de sugestões não pode fazer a faixa aparecer
+         num site sem abas: quem manda é o estado enviado pelo main. */
+      body.no-tabstrip .tabs {
+        display: none;
       }
       body.edge-bottom .tabs {
         align-items: flex-start;
@@ -275,13 +279,13 @@
         gap: 6px;
         padding: 0 4px 0 10px;
         box-sizing: border-box;
-        border-radius: 8px 8px 0 0;
+        border-radius: var(--r-md) var(--r-md) 0 0;
         color: var(--adr-muted);
         cursor: default;
         outline: none;
       }
       body.edge-bottom .tab {
-        border-radius: 0 0 8px 8px;
+        border-radius: 0 0 var(--r-md) var(--r-md);
       }
       .tab:hover {
         background: var(--adr-raised);
@@ -328,7 +332,7 @@
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
-        font-size: 12px;
+        font-size: var(--fs-sm);
       }
       .tabs .tab-close {
         flex: none;
@@ -339,7 +343,7 @@
         border-radius: 50%;
         background: transparent;
         color: inherit;
-        font-size: 10px;
+        font-size: var(--fs-xs);
         line-height: 20px;
       }
       .tabs .tab-close:hover {
@@ -354,7 +358,7 @@
         padding: 0;
         border: 0;
         border-radius: 50%;
-        font-size: 18px;
+        font-size: var(--fs-xl);
         line-height: 28px;
       }
       body.edge-bottom .tabs .tab-new {
@@ -370,18 +374,24 @@
       body[data-adr-surface="browser-toolbar"] {
         /* Faixa de abas mais funda que a barra (a hierarquia dos navegadores):
            a aba ativa tem a cor da barra e parece sair dela. */
-        --strip: #050912;
-        --tab-hover: rgba(255, 255, 255, 0.05);
-        --tab-sep: rgba(255, 255, 255, 0.12);
-        --pill: rgba(255, 255, 255, 0.06);
-        --pill-hover: rgba(255, 255, 255, 0.1);
+        --strip: color-mix(in srgb, var(--bar) 70%, #000);
+        --tab-hover: color-mix(in srgb, var(--fg) 5%, transparent);
+        --tab-sep: color-mix(in srgb, var(--fg) 12%, transparent);
+        --pill: color-mix(in srgb, var(--fg) 6%, transparent);
+        --pill-hover: color-mix(in srgb, var(--fg) 10%, transparent);
+        /* Depois do internal-surfaces.css: o fundo fica na .bar e nas abas, para
+           a view poder crescer por cima da página só com a lista de sugestões. */
+        background: transparent;
+      }
+      body[data-adr-surface="browser-toolbar"] .bar {
+        background: var(--bar);
       }
       :root[data-theme="light"] body[data-adr-surface="browser-toolbar"] {
-        --strip: #e9edf2;
-        --tab-hover: rgba(15, 23, 42, 0.05);
-        --tab-sep: rgba(15, 23, 42, 0.16);
-        --pill: #eef2f6;
-        --pill-hover: #e4e9ef;
+        --strip: color-mix(in srgb, var(--bg) 94%, #000);
+        --tab-hover: color-mix(in srgb, var(--fg) 5%, transparent);
+        --tab-sep: color-mix(in srgb, var(--fg) 16%, transparent);
+        --pill: color-mix(in srgb, var(--fg) 6%, transparent);
+        --pill-hover: color-mix(in srgb, var(--fg) 10%, transparent);
       }
 
       /* — Faixa de abas — */
@@ -398,11 +408,11 @@
         min-width: 40px;
         height: 32px;
         padding: 0 6px 0 12px;
-        border-radius: 10px 10px 0 0;
+        border-radius: var(--r-md) var(--r-md) 0 0;
         transition: background-color var(--fast), color var(--fast);
       }
       body[data-adr-surface="browser-toolbar"].edge-bottom .tab {
-        border-radius: 0 0 10px 10px;
+        border-radius: 0 0 var(--r-md) var(--r-md);
       }
       body[data-adr-surface="browser-toolbar"] .tab:hover {
         background: var(--tab-hover);
@@ -495,7 +505,7 @@
       }
       body[data-adr-surface="browser-toolbar"] button:focus-visible,
       body[data-adr-surface="browser-toolbar"] .tab:focus-visible {
-        outline: 2px solid var(--accent);
+        outline: 2px solid var(--focus);
         outline-offset: -2px;
       }
       /* Voltar/avançar/recarregar redondos, como nos navegadores. */
@@ -511,7 +521,6 @@
         color: var(--fg2);
       }
       body[data-adr-surface="browser-toolbar"] .nav-btn:disabled {
-        opacity: 0.35;
         background: transparent;
       }
       body[data-adr-surface="browser-toolbar"] #star.saved {
@@ -527,11 +536,11 @@
       }
       body[data-adr-surface="browser-toolbar"] #url {
         height: 34px;
-        border-radius: 17px;
+        border-radius: var(--r-pill);
         border-color: transparent;
         background: var(--pill);
         padding: 0 16px;
-        font-size: 13.5px;
+        font-size: var(--fs-md);
         transition: background-color var(--fast), box-shadow var(--fast);
       }
       body[data-adr-surface="browser-toolbar"] #url:hover {
@@ -566,6 +575,54 @@
         padding-left: 112px;
       }
 
+      /* Sugestões do histórico. `fixed` porque a lista passa da altura da barra:
+         o main cresce a view enquanto ela está aberta, e assim ela encosta no
+         fim da view em vez de ser recortada. */
+      #suggestions {
+        display: none;
+        position: fixed;
+        left: 0;
+        width: 320px;
+        margin: 0;
+        padding: 4px;
+        box-sizing: border-box;
+        list-style: none;
+        border: 1px solid var(--adr-border);
+        border-radius: var(--r-lg);
+        background: var(--adr-raised);
+        box-shadow: 0 10px 26px color-mix(in srgb, var(--adr-ink) 55%, transparent);
+        overflow: hidden;
+      }
+      body.suggesting #suggestions {
+        display: block;
+      }
+      #suggestions li {
+        height: 34px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 10px;
+        border-radius: var(--r-sm);
+        overflow: hidden;
+      }
+      #suggestions li.chosen {
+        background: var(--pill-hover);
+      }
+      #suggestions span {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      #suggestions .suggestion-title {
+        flex: 1 1 auto;
+      }
+      #suggestions .suggestion-url {
+        flex: 0 1 auto;
+        color: var(--adr-muted);
+        font-size: var(--fs-sm);
+      }
+
       /* Zoom: pílula com lupa. */
       body[data-adr-surface="browser-toolbar"] #zoom.on {
         display: inline-flex;
@@ -573,10 +630,10 @@
         gap: 5px;
         height: 28px;
         padding: 0 10px;
-        border-radius: 14px;
+        border-radius: var(--r-pill);
         background: var(--pill);
         color: var(--fg2);
-        font-size: 12px;
+        font-size: var(--fs-sm);
         font-variant-numeric: tabular-nums;
       }
       body[data-adr-surface="browser-toolbar"] #zoom.on:hover {
@@ -586,7 +643,7 @@
       /* Busca na página em pílula, contador separado por divisória. */
       body[data-adr-surface="browser-toolbar"] .find {
         height: 34px;
-        border-radius: 17px;
+        border-radius: var(--r-pill);
         padding: 0 4px 0 14px;
         background: var(--bg);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
@@ -613,7 +670,7 @@
         height: 34px;
         padding: 0 3px;
         margin: 0 4px;
-        border-radius: 17px;
+        border-radius: var(--r-pill);
         background: var(--pill);
       }
       body[data-adr-surface="browser-toolbar"] .tools button {
@@ -624,7 +681,7 @@
         height: 28px;
         min-width: 28px;
         border: 0;
-        border-radius: 14px;
+        border-radius: var(--r-pill);
       }
       body[data-adr-surface="browser-toolbar"] .tools button:hover {
         background: var(--pill-hover);
@@ -653,7 +710,7 @@
         height: 28px;
         padding: 0 10px;
         border: 0;
-        border-radius: 14px;
+        border-radius: var(--r-pill);
         background: transparent;
         color: var(--fg2);
       }
@@ -681,6 +738,7 @@
           spellcheck="false"
           placeholder="Pesquisar ou digitar endereço"
         />
+        <ul id="suggestions" role="listbox" aria-label="Sugestões do histórico"></ul>
       </form>
       <button id="zoom" title="Zoom da página — clique para voltar a 100%" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m20 20-4.8-4.8"></path></svg><span id="zoom-value">100%</span></button>
       <div class="find" id="find" role="search">
@@ -1130,7 +1188,17 @@
         }, 0);
       });
       urlInput.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          if (!suggestionItems.length) return;
+          e.preventDefault();
+          chooseSuggestion(e.key === "ArrowDown" ? 1 : -1);
+          return;
+        }
+        if (e.key === "Escape" && suggestionItems.length) {
+          // Lista aberta: o Esc fecha só ela, e o texto digitado fica.
+          e.preventDefault();
+          hideSuggestions();
+        } else if (e.key === "Escape") {
           // 1º Esc desfaz o que foi digitado; o 2º devolve o teclado à página.
           e.preventDefault();
           if (urlInput.value !== currentUrl) {
@@ -1146,8 +1214,126 @@
           e.preventDefault();
           urlInput.blur();
           window.adrBrowser?.navigate(urlInput.value, true);
+        } else if (e.key === "Enter" && suggestionIndex >= 0) {
+          // Com sugestão escolhida o Enter vai para ela; sem escolha, o onsubmit
+          // do form navega pelo texto digitado.
+          e.preventDefault();
+          navigateToSuggestion(suggestionItems[suggestionIndex].url);
         }
       });
+
+      // Sugestões do histórico na barra de endereço.
+      const suggestionList = document.getElementById("suggestions");
+      let suggestionItems = [];
+      let suggestionIndex = -1;
+      let suggestTimer = 0;
+      /** Cada pedido leva um número: resposta de pedido velho é descartada. */
+      let suggestSeq = 0;
+      /** Um pedido saiu desde o último fechamento: o main pode ter crescido a view. */
+      let overlayMayBeOpen = false;
+
+      function decorateSuggestions() {
+        Array.from(suggestionList.children).forEach((row, index) => {
+          row.classList.toggle("chosen", index === suggestionIndex);
+        });
+      }
+
+      function chooseSuggestion(step) {
+        const count = suggestionItems.length;
+        if (!count) return;
+        if (suggestionIndex < 0) suggestionIndex = step > 0 ? 0 : count - 1;
+        else suggestionIndex = (suggestionIndex + step + count) % count;
+        decorateSuggestions();
+      }
+
+      function openSuggestions(items) {
+        if (!items.length) {
+          hideSuggestions();
+          return;
+        }
+        suggestionItems = items;
+        suggestionIndex = -1;
+        suggestionList.replaceChildren();
+        const box = urlInput.getBoundingClientRect();
+        suggestionList.style.left = `${box.left}px`;
+        suggestionList.style.width = `${box.width}px`;
+        if (document.body.classList.contains("edge-bottom")) {
+          // Barra embaixo: a lista sobe, e a view cresceu para cima.
+          suggestionList.style.top = "2px";
+          suggestionList.style.bottom = `${Math.max(window.innerHeight - box.top + 2, 0)}px`;
+        } else {
+          suggestionList.style.top = `${box.bottom + 2}px`;
+          suggestionList.style.bottom = "2px";
+        }
+        for (const item of items) {
+          const row = document.createElement("li");
+          row.setAttribute("role", "option");
+          const title = document.createElement("span");
+          title.className = "suggestion-title";
+          title.textContent = item.title || item.url;
+          const address = document.createElement("span");
+          address.className = "suggestion-url";
+          address.textContent = item.url;
+          row.append(title, address);
+          // mousedown, não click: o blur do campo fecharia a lista antes.
+          row.addEventListener("mousedown", (event) => {
+            event.preventDefault();
+            navigateToSuggestion(item.url);
+          });
+          suggestionList.append(row);
+        }
+        document.body.classList.add("suggesting");
+        decorateSuggestions();
+      }
+
+      function hideSuggestions() {
+        // Pedido já enviado pode ter crescido a view mesmo sem a lista ter aberto.
+        const wasOpen = suggestionItems.length > 0 || overlayMayBeOpen;
+        overlayMayBeOpen = false;
+        // Consulta agendada não pode abrir a lista depois de fechada.
+        clearTimeout(suggestTimer);
+        suggestionItems = [];
+        suggestionIndex = -1;
+        // Pedido em voo não pode reabrir a lista que acabou de fechar.
+        suggestSeq += 1;
+        document.body.classList.remove("suggesting");
+        suggestionList.replaceChildren();
+        // Devolve a altura da view da barra ao normal.
+        if (wasOpen) window.adrBrowser?.suggest?.("");
+      }
+
+      function navigateToSuggestion(url) {
+        hideSuggestions();
+        urlInput.blur();
+        window.adrBrowser?.navigate(url);
+      }
+
+      function requestSuggestions(text) {
+        const request = ++suggestSeq;
+        overlayMayBeOpen = true;
+        window.adrBrowser
+          ?.suggest?.(text)
+          .then((items) => {
+            // Resposta de pedido antigo não pinta por cima do texto atual.
+            if (request !== suggestSeq) return;
+            openSuggestions(Array.isArray(items) ? items : []);
+          })
+          .catch(() => undefined);
+      }
+
+      urlInput.addEventListener("input", () => {
+        clearTimeout(suggestTimer);
+        const text = urlInput.value;
+        if (text.trim().length < 2) {
+          hideSuggestions();
+          return;
+        }
+        // 120 ms sem tecla: uma consulta por pausa, não uma por letra.
+        suggestTimer = setTimeout(() => requestSuggestions(text), 120);
+      });
+      urlInput.addEventListener("blur", () => hideSuggestions());
+      // Clique na página não tira o foco do campo (só o da janela da barra).
+      window.addEventListener("blur", () => hideSuggestions());
 
       function renderSecurity(url) {
         const insecure =
@@ -1205,7 +1391,7 @@
         window.adrBrowser?.navigate(input.value);
       };
 
-      window.adrBrowser?.onUrl?.((url) => {
+      function renderUrl(url) {
         // Chega sozinho (bloqueio de anúncio, ajuste salvo): com o campo em uso,
         // sobrescrever apagava o endereço que a pessoa estava digitando.
         // `hasFocus` junto: depois do clique na página o activeElement continua
@@ -1216,7 +1402,8 @@
         if (!typing) input.value = currentUrl;
         renderSecurity(currentUrl);
         renderFavorite();
-      });
+      }
+      window.adrBrowser?.onUrl?.(renderUrl);
       function renderAppearance(appearance) {
         window.__adrState = appearance || { theme: "system" };
         applyTheme(window.__adrState);
@@ -1224,18 +1411,35 @@
       renderAppearance({ theme: "system" });
       window.adrBrowser?.onAppearance?.(renderAppearance);
       window.adrBrowser?.getAppearance?.().then(renderAppearance).catch(() => undefined);
-      window.adrBrowser?.onNavState?.((state) => {
+      function renderNav(state) {
         document.getElementById("adr-retry").hidden = !state.adrLoadFailed;
         document.getElementById("back").disabled = !state.canGoBack;
         document.getElementById("forward").disabled = !state.canGoForward;
-      });
-      window.adrBrowser?.onAdBlockState?.((state) => {
+      }
+      window.adrBrowser?.onNavState?.(renderNav);
+      function renderAdBlockState(state) {
         adBlockState = state || adBlockState;
         renderAdBlock();
-      });
-      window.adrBrowser?.onVaultState?.((state) => {
+      }
+      window.adrBrowser?.onAdBlockState?.(renderAdBlockState);
+      function renderVaultState(state) {
         vaultState = state || vaultState;
         renderVault();
+      }
+      window.adrBrowser?.onVaultState?.(renderVaultState);
+      // browser:state traz os sete valores juntos, na ordem dos canais antigos.
+      // Os canais antigos ficam: os envios isolados (loading, favicon, zoom)
+      // continuam chegando por eles.
+      window.adrBrowser?.onState?.((state) => {
+        if (!state) return;
+        document.body.classList.toggle("no-tabstrip", state.tabStrip === false);
+        renderUrl(state.url);
+        renderNav(state.nav);
+        renderAdBlockState(state.adblock);
+        renderVaultState(state.vault);
+        renderLoading(state.loading);
+        renderFavicon(state.favicon);
+        renderZoom(state.zoom);
       });
       window.adrBrowser?.onLoading?.(renderLoading);
       window.adrBrowser?.onFavicon?.(renderFavicon);

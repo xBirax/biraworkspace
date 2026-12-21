@@ -167,6 +167,7 @@ export function createPermissionHandler(deps: PermissionHandlerDeps) {
       const askingKind = meta?.kind || (crm ? "crm" : byOrigin?.kind || kind);
       const askingId = meta?.serviceId || (crm ? deps.crmSurfaceId : byOrigin?.id || notificationId);
       if (permission === "notifications") {
+        if (!contents && !byOrigin && kind === "browser") return false;
         if (crm || !serviceNotificationsOn(deps.notificationSettings(), askingId)) return false;
         // Service worker (sem webContents) o guard da página não alcança: o
         // horário silencioso vale só para ele, como o "não perturbe" da reunião.

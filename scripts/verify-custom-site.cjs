@@ -1,0 +1,100 @@
+const {app,session,webContents}=require('electron');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+const build=path.resolve(process.argv[2]||path.join(__dirname,'../apps/desktop'));
+const restartFixture = process.argv[3];
+if (restartFixture && !/^bira-sites-[a-zA-Z0-9]{6}$/.test(restartFixture)) throw Error('Perfil de teste inválido');
+const profile = restartFixture ? path.join(os.tmpdir(), restartFixture) : fs.mkdtempSync(path.join(os.tmpdir(),'bira-sites-'));
+const marker = path.join(profile, 'verify-custom-site.json');
+if (restartFixture && !fs.existsSync(marker)) throw Error('Perfil de teste incompleto');
+process.env.BIRA_TEST_HIDDEN='1';process.env.BIRA_TEST_PROFILE=profile;app.setAppPath(build);
+app.on('session-created',ses=>ses.protocol.handle('https',()=>new Response('<title>Site de teste</title>',{headers:{'Content-Type':'text/html'}})));
+require(path.join(build,'dist/main/index.bundle.cjs'));
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function until(fn){for(let i=0;i<200;i++){const value=await fn();if(value)return value;await wait(40)}throw Error('Tempo excedido')}
+app.whenReady().then(async()=>{
+ const shell=await until(()=>webContents.getAllWebContents().find(w=>w.getURL().endsWith('/shell/index.html')&&!w.isLoading()));
+ const call=(name,...args)=>shell.executeJavaScript('window.adrShell['+JSON.stringify(name)+'](...'+JSON.stringify(args)+')');
+ if (restartFixture) {
+   const expected = JSON.parse(fs.readFileSync(marker, 'utf8'));
+   const state = await call('getState');
+   const site = state.services.find(service => service.id === expected.site);
+   assert(site && site.pinned && site.name === 'CRM ADR');
+   assert(!state.services.some(service => service.id === expected.removed));
+   assert(state.services.some(service => service.id === expected.tab));
+   await call('show', 'service:' + site.id);
+   await until(() => webContents.getAllWebContents().some(view => view.getURL() === 'https://app.adragencia.com.br/'));
+   console.log('PASS: reinício preservou o CRM fixado, a aba recuperada e a remoção anterior');
+   return;
+ }
+ await call('addService','browser');
+ await call('show','settings');
+ const panel=await until(()=>webContents.getAllWebContents().find(w=>w.getURL().endsWith('/shell/panel.html')&&!w.isLoading()));
+ const before=await call('getState');
+ await panel.executeJavaScript(`(()=>{const form=document.querySelector('#custom-site-form');form.elements.siteName.value='CRM ADR';form.elements.address.value='app.adragencia.com.br';form.requestSubmit();})()`);
+ const site=await until(async()=>(await call('getState')).services.find(s=>s.name==='CRM ADR'));
+ assert(site.pinned);
+ await until(()=>webContents.getAllWebContents().some(w=>w.getURL()==='https://app.adragencia.com.br/'));
+ const repeat=await call('addCustomSite','CRM ADR','https://app.adragencia.com.br/');
+ assert.equal(repeat.id,site.id);
+ await assert.rejects(call('addCustomSite','Endereço inválido','file:///C:/'));
+ const current=await call('getState');
+ assert.equal(current.services.filter(s=>s.kind==='browser').length,before.services.filter(s=>s.kind==='browser').length+1);
+ assert.equal(current.activeSurface,'service:'+site.id);
+ const saved=JSON.parse(fs.readFileSync(path.join(profile,'state.v1.json'),'utf8'));
+ assert(saved.services.some(s=>s.id===site.id&&s.customSite&&s.pinned&&s.startUrl==='https://app.adragencia.com.br/'));
+ const crmView = webContents.getAllWebContents().find(view => view.getURL() === 'https://app.adragencia.com.br/');
+ const home = 'https://app.adragencia.com.br/';
+ const localRoute = home + 'vendas';
+ const external = 'https://documentos.example/consulta';
+ const toolbarHeight = () => {
+   const win = require('electron').BaseWindow.getAllWindows().find(window =>
+     window.contentView.children.some(child => child.webContents === shell));
+   const bar = win.contentView.children.find(child => child.webContents?.getURL().endsWith('/shell/browser-toolbar.html'));
+   return bar?.getBounds().height || 0;
+ };
+ const shortcutHandled = () => {
+   let handled = false;
+   shell.emit('before-input-event', {preventDefault() {handled = true}}, {type:'keyDown',key:'l',control:true});
+   return handled;
+ };
+ await crmView.loadURL(localRoute);
+ assert.equal(toolbarHeight(), 0);
+ assert.equal(shortcutHandled(), false, 'o CRM conserva os atalhos na própria origem');
+ await call('reload', false);
+ await until(() => !crmView.isLoading() && crmView.getURL() === localRoute);
+ await call('reload', true);
+ await until(() => !crmView.isLoading() && crmView.getURL() === home);
+ await crmView.loadURL(external);
+ await until(() => toolbarHeight() > 0);
+ assert.equal(shortcutHandled(), true, 'a barra externa tem foco acessível');
+ await call('reload', false);
+ await until(() => !crmView.isLoading() && crmView.getURL() === home && toolbarHeight() === 0);
+ console.log('PASS: atalhos locais, barra externa, recarga local e volta à página inicial');
+ const loginUrl = 'https://accounts.google.com/test-login';
+ await call('addService', 'browser', 'Segunda conta', true);
+ const second = (await call('getState')).services.find(service => service.name === 'Segunda conta');
+ const twoAccounts = JSON.parse(fs.readFileSync(path.join(profile,'state.v1.json'),'utf8'));
+ const secondProfile = twoAccounts.services.find(service => service.id === second.id).profileId;
+ const secondPartition = twoAccounts.profiles.find(account => account.id === secondProfile).partitionName;
+ const secondSession = session.fromPartition(secondPartition);
+ assert.notEqual(secondSession, crmView.session);
+ const secondView = await until(() => webContents.getAllWebContents().find(view =>
+   view.session === secondSession && view.getURL() && !view.isLoading()));
+ await secondView.loadURL(loginUrl);
+ await crmView.loadURL(loginUrl);
+ const logout = await call('googleLogout');
+ assert.equal(logout.ok, true);
+ await until(() => crmView.getURL() === 'https://app.adragencia.com.br/' && !crmView.isLoading());
+ assert.equal(secondView.getURL(), loginUrl, 'a saída na conta padrão deve preservar a segunda conta');
+
+ await call('removeService', second.id);
+ await call('removeService', site.id);
+ shell.emit('before-input-event', {preventDefault() {}}, {type:'keyDown',key:'T',control:true,shift:true});
+ const restored = await call('getState');
+ assert(restored.services.some(service => service.id === second.id), 'reabrir recupera a aba comum');
+ assert(!restored.services.some(service => service.id === site.id), 'o site removido permanece fora da lateral');
+ const readded = await call('addCustomSite', 'CRM ADR', 'https://app.adragencia.com.br/');
+ fs.writeFileSync(marker, JSON.stringify({site:readded.id,removed:site.id,tab:second.id}));
+ console.log('Fixture de reinício ' + path.basename(profile));
+ console.log('PASS: cadastro, fixação, persistência, endereço repetido, validação, logout isolado, retorno ao CRM e reabertura de aba comum');
+}).catch(e=>{console.error(e);process.exitCode=1}).finally(()=>app.exit(process.exitCode||0));

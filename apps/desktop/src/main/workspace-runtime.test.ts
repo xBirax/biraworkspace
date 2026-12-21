@@ -232,6 +232,7 @@ describe("window orchestration regressions", () => {
   it("loads the saved browser page, or restores its back/forward history", () => {
     const loadURL = vi.fn(async () => undefined);
     const restore = vi.fn(async () => undefined);
+    const schedule = vi.fn();
     const globals = {
       applyBackgroundThrottle: no,
       awaitingBrowserRestore: new Set(["browser-A"]),
@@ -252,7 +253,8 @@ describe("window orchestration regressions", () => {
       suspendedBrowserHistory: new Map(),
       pendingServiceUrls: new Map<string, { url: string; at: number }>(),
       browserRestoreUrl,
-      setTimeout: no,
+      hasTabStrip: (kind: string, customSite = false) => kind === "browser" && !customSite,
+      setTimeout: schedule,
     };
     const ensureLoaded = runtimeFunction("ensureServiceLoaded", globals);
     ensureLoaded("browser-A");
@@ -293,6 +295,34 @@ describe("window orchestration regressions", () => {
     ensureLoaded("browser-A");
     expect(restore).toHaveBeenCalledWith(history);
     expect(loadURL).not.toHaveBeenCalledWith("https://example.org/velho");
+    // Aba do navegador pinta na primeira: nenhum resize forçado é agendado.
+    expect(schedule).not.toHaveBeenCalled();
+  });
+
+  it("agenda os dois resize extras só fora da faixa de abas", () => {
+    const loadURL = vi.fn(async () => undefined);
+    const schedule = vi.fn();
+    const globals = {
+      applyBackgroundThrottle: no,
+      awaitingBrowserRestore: new Set<string>(),
+      needsInitialLoad: new Set(["wa-A"]),
+      serviceViews: new Map([
+        ["wa-A", { getBounds: () => ({ width: 1000, height: 800 }), webContents: { loadURL } }],
+      ]),
+      appState: {
+        services: [{ id: "wa-A", kind: "whatsapp", startUrl: "https://web.whatsapp.com/" }],
+      },
+      serviceHome: () => "https://web.whatsapp.com/",
+      suspendedBrowserUrls: new Map(),
+      suspendedBrowserHistory: new Map(),
+      pendingServiceUrls: new Map(),
+      hasTabStrip: (kind: string, customSite = false) => kind === "browser" && !customSite,
+      setTimeout: schedule,
+    };
+    runtimeFunction("ensureServiceLoaded", globals)("wa-A");
+    expect(loadURL).toHaveBeenCalledWith("https://web.whatsapp.com/");
+    // O QR do WhatsApp e os apps do Google dependem deste segundo layout.
+    expect(schedule.mock.calls.map((call) => call[1])).toEqual([400, 1600]);
   });
 
   it("does not cache a blank browser view over a tab waiting for the system key", () => {

@@ -7,20 +7,19 @@
     <link rel="stylesheet" href="./tokens.css" />
     <style>
       :root {
-        --ink: #0b141b;
-        --surface: #111c24;
-        --raised: #18252f;
-        --border: #2b3a45;
-        --focus: #4da3ff;
-        --muted: #94a3b8;
-        --white: #ffffff;
+        --ink: var(--bg);
+        --surface: var(--bar);
+        --raised: var(--surface-subtle);
+        --border: var(--line2);
+        --focus: var(--accent);
+        --white: var(--fg);
       }
       html, body {
         margin: 0;
         height: 100%;
-        background: rgba(5, 12, 18, 0.62);
+        background: rgba(0, 0, 0, 0.62);
         color: var(--white);
-        font: 14px/1.4 var(--adr-font);
+        font: var(--fs-md)/1.4 var(--adr-font);
       }
       .wrap {
         height: 100%;
@@ -31,25 +30,25 @@
       }
       .card {
         width: min(420px, 100%);
-        background: linear-gradient(180deg, #15222c, var(--surface));
+        background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 16px;
+        border-radius: var(--r-xl);
         padding: 22px 22px 18px;
-        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+        box-shadow: var(--shadow-pop);
       }
       h1 {
         margin: 0 0 6px;
-        font-size: 18px;
-        font-weight: 650;
+        font-size: var(--fs-xl);
+        font-weight: 600;
       }
       p {
         margin: 0 0 16px;
         color: var(--muted);
-        font-size: 13px;
+        font-size: var(--fs-md);
       }
       label {
         display: block;
-        font-size: 12px;
+        font-size: var(--fs-sm);
         color: var(--muted);
         margin-bottom: 6px;
       }
@@ -57,15 +56,18 @@
         width: 100%;
         box-sizing: border-box;
         height: 44px;
-        border-radius: 10px;
+        border-radius: var(--r-md);
         border: 1px solid var(--border);
         background: var(--ink);
         color: var(--white);
         padding: 0 14px;
-        font-size: 15px;
+        font-size: var(--fs-lg);
         outline: none;
       }
-      input:focus { border-color: var(--focus); }
+      input:focus {
+        border-color: var(--focus);
+        box-shadow: 0 0 0 2px var(--surface-selected);
+      }
       .actions {
         display: flex;
         justify-content: flex-end;
@@ -75,20 +77,21 @@
       button {
         min-width: 96px;
         height: 40px;
-        border-radius: 10px;
+        border-radius: var(--r-md);
         border: 1px solid var(--border);
         background: var(--raised);
         color: var(--white);
-        font-size: 14px;
+        font-size: var(--fs-lg);
         cursor: pointer;
       }
+      button:hover { background: var(--hover); }
       button.primary {
-        background: linear-gradient(90deg, #4da3ff, #6b8cff);
-        border-color: transparent;
-        color: #041018;
-        font-weight: 700;
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--on-accent);
+        font-weight: 600;
       }
-      button:hover { filter: brightness(1.08); }
+      button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
     </style>
     <link rel="stylesheet" href="./internal-surfaces.css" />
   </head>

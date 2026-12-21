@@ -22,12 +22,18 @@ contextBridge.exposeInMainWorld("adrBrowser", {
   openExternal: () => ipcRenderer.invoke("browser:open-external"),
   lushaSearch: () => ipcRenderer.invoke("browser:lusha-search"),
   getUrl: () => ipcRenderer.invoke("browser:get-url"),
+  suggest: (text) => ipcRenderer.invoke("browser:suggest", String(text || "")),
   getAppearance: () => ipcRenderer.invoke("browser:get-appearance"),
   getAdBlockState: () => ipcRenderer.invoke("browser:get-adblock-state"),
   toggleAdBlock: (enabled) => ipcRenderer.invoke("browser:toggle-adblock", enabled),
   toggleSiteAllowlist: () => ipcRenderer.invoke("browser:toggle-site-allowlist"),
   getVaultState: () => ipcRenderer.invoke("browser:get-vault-state"),
   openVaultMenu: () => ipcRenderer.invoke("browser:vault-menu"),
+  onState: (handler) => {
+    const listener = (_e, state) => handler(state);
+    ipcRenderer.on("browser:state", listener);
+    return () => ipcRenderer.removeListener("browser:state", listener);
+  },
   onUrl: (handler) => {
     const listener = (_e, url) => handler(url);
     ipcRenderer.on("browser:url", listener);

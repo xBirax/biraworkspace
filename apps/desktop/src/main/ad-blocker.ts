@@ -82,6 +82,8 @@ export function hostnameFromUrl(url: string): string {
 
 export class AdBlockManager {
   private readonly attached = new WeakSet<Session>();
+  /** Sessões que hospedam abas do navegador: só nelas roda o bloqueio de anúncios. */
+  private readonly adSessions = new WeakSet<Session>();
   private readonly counts = new Map<number, number>();
   private domains = new Set(FALLBACK_DOMAINS);
   private allowKey = "";
@@ -113,9 +115,15 @@ export class AdBlockManager {
     await this.refreshFilters().catch(() => undefined);
   }
 
-  attach(session: Session): void {
+  attach(session: Session, options?: { ads?: boolean }): void {
+    // attach roda a cada view criada: uma aba do navegador que chega depois a
+    // uma sessão já anexada sem anúncios liga o bloqueio nela, sem novo listener.
+    if (options?.ads ?? true) this.adSessions.add(session);
     if (this.attached.has(session)) return;
     this.attached.add(session);
+    // Sem filtro de URLs de propósito: isAdrEndpoint casa qualquer esquema (o
+    // wss do app inclusive) e `*://` só cobre http/https — filtrar deixaria o
+    // socket ADR fora da política.
     session.webRequest.onBeforeRequest((details, callback) => {
       if (isAdrEndpoint(details.url)) {
         if (allowAdrBrowserRequest(details, this.pageUrlForWebContents(details.webContentsId ?? -1))) {
@@ -126,6 +134,11 @@ export class AdBlockManager {
         if (details.resourceType === "mainFrame" && details.webContentsId !== undefined) {
           this.onAdrNavigationBlocked?.(details.webContentsId, details.url);
         }
+        return;
+      }
+      // Sessão sem abas do navegador: o handler existe só para a política ADR.
+      if (!this.adSessions.has(session)) {
+        callback({});
         return;
       }
       if (!this.enabled() || details.resourceType === "mainFrame") {
